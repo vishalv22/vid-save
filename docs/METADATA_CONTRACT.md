@@ -47,6 +47,8 @@ This document defines the normalized JSON contract returned by the Rust Tauri co
 
 - **URL validation:** Only `http://` and `https://` URLs with a non-empty host are allowed.
 - **Unusable formats skipped:** Storyboards (`mhtml`, format note containing `storyboard`), image/subtitle formats, and formats with neither a usable video stream (`vcodec != "none"` and `height > 0`) nor a usable audio stream (`acodec != "none"`).
+- **MP4 preference over WebM:** When both `mp4` and `webm` exist at the same `height + fps`, only `mp4` is kept. `webm` is kept only when no `mp4` exists at that quality.
+- **Minimum resolution filter:** Video options below `360p` are hidden whenever at least one option at `360p` or higher exists.
 - **Windows compatibility preference:** On equal quality ties, video prefers `mp4` > `mov` > `mkv` > `webm` > other, and audio prefers `m4a` > `mp3` > `mp4` > `aac` > `ogg` > `opus` > `webm` > other.
 - **Audio pairing:** Video-only formats pair with the best compatible audio format (`mp4`/`mov` → prefer `m4a`/`mp4`/`aac`; `webm` → prefer `webm`/`opus`/`ogg`; fallback to best overall audio).
 - **Size calculation:**

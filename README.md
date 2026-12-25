@@ -2,7 +2,7 @@
 
 A Windows video downloader for common social platforms (YouTube, Instagram, Facebook) combining a lightweight Chromium extension with a native Windows desktop download manager.
 
-> **Status:** Milestone 2 (yt-dlp metadata engine). The desktop app includes a temporary URL metadata test panel (no downloading yet). See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Milestone 3 (Extension popup UI). The extension popup uses **mock data** until Milestone 4 connects it via Chrome Native Messaging. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Tech Stack
 
@@ -16,8 +16,8 @@ A Windows video downloader for common social platforms (YouTube, Instagram, Face
 
 ```text
 apps/desktop/   Tauri v2 desktop app (vanilla TypeScript + Rust)
-extension/      Manifest V3 Chromium extension (plain HTML/CSS/JS)
-scripts/        Developer helper scripts (sidecar fetcher)
+extension/      Manifest V3 Chromium extension (plain HTML/CSS/JS, icons/)
+scripts/        Developer helper scripts (yt-dlp fetcher, icon generator)
 docs/           Product spec, architecture, metadata contract, and roadmap
 ```
 
@@ -52,6 +52,12 @@ To pin a specific release tag:
 pwsh -ExecutionPolicy Bypass -File scripts/fetch-ytdlp.ps1 -Version 2026.12.12
 ```
 
+### Regenerate Extension Icons
+
+```powershell
+node scripts/generate-extension-icons.mjs
+```
+
 ### Run the Desktop App (Dev Mode)
 
 ```powershell
@@ -62,10 +68,22 @@ npm run tauri dev
 
 *(If `rustc`/`cargo` are not found in an already-open terminal, restart the terminal or add `%USERPROFILE%\.cargo\bin` to `PATH`.)*
 
-### Load the Browser Extension (Unpacked)
+### Load, Reload & Test the Browser Extension (Unpacked)
 
 1. Open Chrome, Edge, or another Chromium browser.
 2. Navigate to `chrome://extensions` (or `edge://extensions`).
 3. Enable **Developer mode**.
-4. Click **Load unpacked** and select the `extension/` folder in this repository.
-5. Click the **vid-save** extension icon to open the popup shell.
+4. Click **Load unpacked** and select the `extension/` folder in this repository (or click the **Reload** icon on the existing **vid-save** card if already loaded).
+5. Open a normal `http://` or `https://` page and click the **vid-save** toolbar icon to preview the popup (currently shows **mock data** with a `Dev mock` badge until Milestone 4).
+6. Open an internal page such as `chrome://extensions` or `edge://settings` and click the icon to verify the unsupported-page message.
+
+### Run Tests
+
+```powershell
+# Rust metadata unit tests
+cd apps/desktop/src-tauri
+cargo test
+
+# Extension pure logic unit tests
+node --test extension/popup-logic.test.mjs
+```

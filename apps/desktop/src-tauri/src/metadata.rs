@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -633,6 +633,20 @@ fn build_video_options(
     }
 
     let mut deduped: Vec<RawVideoCandidate> = best_by_key.into_values().collect();
+
+    // When both MP4 and WebM exist at the same height+fps, keep only MP4.
+    let mp4_qualities: HashSet<(u32, Option<u32>)> = deduped
+        .iter()
+        .filter(|c| c.container == "mp4")
+        .map(|c| (c.height, c.fps))
+        .collect();
+    deduped.retain(|c| c.container != "webm" || !mp4_qualities.contains(&(c.height, c.fps)));
+
+    // Hide video options below 360p when any option at 360p or higher exists.
+    if deduped.iter().any(|c| c.height >= 360) {
+        deduped.retain(|c| c.height >= 360);
+    }
+
     deduped.sort_by(|a, b| {
         b.height
             .cmp(&a.height)
@@ -800,10 +814,13 @@ mod tests {
     #[test]
     fn normalize_video_options_sorted_deduped_paired_and_size_flags() {
         let info = normalize_ytdlp_json(SAMPLE_FIXTURE).expect("fixture should normalize");
+        // 1440p WebM has no MP4 peer so it is kept.
+        // 1080p60 WebM (303) is dropped because 1080p60 MP4 (299) exists.
+        // 240p MP4 (160) is hidden because >= 360p options exist.
         let labels: Vec<&str> = info.video_options.iter().map(|v| v.label.as_str()).collect();
         assert_eq!(
             labels,
-            vec!["1080p60 MP4", "1080p60 WebM", "720p MP4", "480p MP4", "360p MP4"]
+            vec!["1440p WebM", "1080p60 MP4", "720p MP4", "480p MP4", "360p MP4"]
         );
 
         // Only first (best) is default
@@ -813,20 +830,20 @@ mod tests {
         );
         assert!(info.video_options[0].is_default);
 
+        // 1440p WebM-only kept and paired with WebM 251 (approx 2_000_000)
+        let v1440_webm = &info.video_options[0];
+        assert_eq!(v1440_webm.format_id, "271");
+        assert_eq!(v1440_webm.audio_format_id.as_deref(), Some("251"));
+        assert_eq!(v1440_webm.size_bytes, Some(62_000_000));
+        assert!(v1440_webm.size_is_estimate);
+
         // 1080p60 MP4 deduplicated: 299 (with size 40_000_000) beats 299-nosize; paired with M4A 140 (1_600_000)
-        let v1080_mp4 = &info.video_options[0];
+        let v1080_mp4 = &info.video_options[1];
         assert_eq!(v1080_mp4.format_id, "299");
         assert!(!v1080_mp4.has_audio);
         assert_eq!(v1080_mp4.audio_format_id.as_deref(), Some("140"));
         assert_eq!(v1080_mp4.size_bytes, Some(41_600_000));
         assert!(v1080_mp4.size_is_estimate);
-
-        // 1080p60 WebM paired with WebM 251 (approx 2_000_000)
-        let v1080_webm = &info.video_options[1];
-        assert_eq!(v1080_webm.format_id, "303");
-        assert_eq!(v1080_webm.audio_format_id.as_deref(), Some("251"));
-        assert_eq!(v1080_webm.size_bytes, Some(32_000_000));
-        assert!(v1080_webm.size_is_estimate);
 
         // 720p MP4 progressive (has_audio = true) keeps exact filesize, no audio_format_id
         let v720 = &info.video_options[2];
@@ -850,6 +867,29 @@ mod tests {
         assert_eq!(v360.audio_format_id, None);
         assert_eq!(v360.size_bytes, Some(6_500_000));
         assert!(v360.size_is_estimate);
+    }
+
+    #[test]
+    fn normalize_keeps_sub_360p_when_no_higher_option_exists() {
+        let json = r#"{
+            "id": "tiny1",
+            "title": "Tiny Clip",
+            "formats": [
+                {
+                    "format_id": "160",
+                    "ext": "mp4",
+                    "height": 240,
+                    "fps": 30,
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "filesize": 1000000
+                }
+            ]
+        }"#;
+        let info = normalize_ytdlp_json(json).expect("should normalize");
+        assert_eq!(info.video_options.len(), 1);
+        assert_eq!(info.video_options[0].label, "240p MP4");
+        assert!(info.video_options[0].is_default);
     }
 
     #[test]

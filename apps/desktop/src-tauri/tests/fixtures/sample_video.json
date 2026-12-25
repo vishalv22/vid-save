@@ -21,6 +21,16 @@
       "acodec": "none"
     },
     {
+      "format_id": "160",
+      "ext": "mp4",
+      "height": 240,
+      "fps": 30,
+      "vcodec": "avc1",
+      "acodec": "none",
+      "tbr": 250.0,
+      "filesize": 3000000
+    },
+    {
       "format_id": "18",
       "ext": "mp4",
       "height": 360,
@@ -77,6 +87,16 @@
       "acodec": "none",
       "tbr": 4200.0,
       "filesize": 30000000
+    },
+    {
+      "format_id": "271",
+      "ext": "webm",
+      "height": 1440,
+      "fps": 30,
+      "vcodec": "vp9",
+      "acodec": "none",
+      "tbr": 8500.0,
+      "filesize": 60000000
     },
     {
       "format_id": "140-approx",
