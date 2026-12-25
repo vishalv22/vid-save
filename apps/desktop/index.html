@@ -9,8 +9,52 @@
   </head>
 
   <body>
-    <main class="container">
-      <h1>vid-save</h1>
+    <main class="app">
+      <header class="header">
+        <h1>vid-save</h1>
+        <span class="badge">Milestone 2 Dev Test</span>
+      </header>
+
+      <form id="fetch-form" class="fetch-form" novalidate>
+        <input
+          id="url-input"
+          type="url"
+          placeholder="Paste a video URL (https://...)"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="fetch-btn" type="submit">Fetch</button>
+      </form>
+
+      <p id="status-msg" class="status" hidden></p>
+      <p id="error-msg" class="error" role="alert" hidden></p>
+
+      <section id="result-card" class="result-card" hidden>
+        <div class="meta-row">
+          <img id="thumbnail" class="thumbnail" alt="Video thumbnail" hidden />
+          <div class="meta-text">
+            <h2 id="video-title" class="video-title"></h2>
+            <p id="video-sub" class="video-sub"></p>
+          </div>
+        </div>
+
+        <div class="controls">
+          <label class="field">
+            <span>Format</span>
+            <select id="mode-select">
+              <option value="video" selected>Video</option>
+              <option value="audio">Audio</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Quality</span>
+            <select id="quality-select"></select>
+          </label>
+        </div>
+
+        <p id="size-line" class="size-line"></p>
+      </section>
     </main>
   </body>
 </html>

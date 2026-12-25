@@ -1,0 +1,113 @@
+{
+  "id": "sample123",
+  "title": "Sample Test Video",
+  "uploader": "Test Channel",
+  "duration": 125.5,
+  "thumbnail": "https://example.com/thumb.jpg",
+  "webpage_url": "https://example.com/watch?v=sample123",
+  "extractor_key": "youtube",
+  "formats": [
+    {
+      "format_id": "sb0",
+      "ext": "mhtml",
+      "vcodec": "none",
+      "acodec": "none",
+      "format_note": "storyboard"
+    },
+    {
+      "format_id": "none0",
+      "ext": "mp4",
+      "vcodec": "none",
+      "acodec": "none"
+    },
+    {
+      "format_id": "18",
+      "ext": "mp4",
+      "height": 360,
+      "fps": 30,
+      "vcodec": "avc1",
+      "acodec": "mp4a",
+      "tbr": 500.0,
+      "filesize_approx": 6500000
+    },
+    {
+      "format_id": "22",
+      "ext": "mp4",
+      "height": 720,
+      "fps": 30,
+      "vcodec": "avc1",
+      "acodec": "mp4a",
+      "tbr": 1200.0,
+      "filesize": 15000000
+    },
+    {
+      "format_id": "135",
+      "ext": "mp4",
+      "height": 480,
+      "fps": 30,
+      "vcodec": "avc1",
+      "acodec": "none",
+      "tbr": 800.0
+    },
+    {
+      "format_id": "299-nosize",
+      "ext": "mp4",
+      "height": 1080,
+      "fps": 59.94,
+      "vcodec": "avc1",
+      "acodec": "none",
+      "tbr": 5000.0
+    },
+    {
+      "format_id": "299",
+      "ext": "mp4",
+      "height": 1080,
+      "fps": 60,
+      "vcodec": "avc1",
+      "acodec": "none",
+      "tbr": 4500.0,
+      "filesize": 40000000
+    },
+    {
+      "format_id": "303",
+      "ext": "webm",
+      "height": 1080,
+      "fps": 60,
+      "vcodec": "vp9",
+      "acodec": "none",
+      "tbr": 4200.0,
+      "filesize": 30000000
+    },
+    {
+      "format_id": "140-approx",
+      "ext": "m4a",
+      "vcodec": "none",
+      "acodec": "mp4a",
+      "abr": 128.0,
+      "filesize_approx": 1590000
+    },
+    {
+      "format_id": "140",
+      "ext": "m4a",
+      "vcodec": "none",
+      "acodec": "mp4a",
+      "abr": 128.1,
+      "filesize": 1600000
+    },
+    {
+      "format_id": "250",
+      "ext": "webm",
+      "vcodec": "none",
+      "acodec": "opus",
+      "abr": 128.0
+    },
+    {
+      "format_id": "251",
+      "ext": "webm",
+      "vcodec": "none",
+      "acodec": "opus",
+      "abr": 160.0,
+      "filesize_approx": 2000000
+    }
+  ]
+}
