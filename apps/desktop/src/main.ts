@@ -1,195 +1,214 @@
 import { invoke } from "@tauri-apps/api/core";
 
-interface VideoOption {
-  format_id: string;
-  label: string;
-  height: number;
-  fps: number | null;
-  container: string;
-  has_audio: boolean;
-  audio_format_id: string | null;
-  size_bytes: number | null;
-  size_is_estimate: boolean;
-  is_default: boolean;
-}
+type JobStatus = "queued" | "downloading" | "merging" | "completed" | "failed";
 
-interface AudioOption {
-  format_id: string;
-  label: string;
-  bitrate_kbps: number;
-  container: string;
-  size_bytes: number | null;
-  size_is_estimate: boolean;
-  is_default: boolean;
-}
-
-interface VideoInfo {
+interface DownloadJob {
   id: string;
+  url: string;
   title: string;
-  uploader: string | null;
-  duration_seconds: number | null;
   thumbnail_url: string | null;
-  webpage_url: string;
-  extractor: string | null;
-  video_options: VideoOption[];
-  audio_options: AudioOption[];
+  mode: "video" | "audio";
+  format_id: string;
+  audio_format_id: string | null;
+  label: string;
+  size_bytes: number | null;
+  status: JobStatus;
+  progress_percent: number;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  speed_bytes_per_sec: number | null;
+  eta_seconds: number | null;
+  output_path: string | null;
+  error: string | null;
+  created_at: number;
+  updated_at: number;
 }
 
-type MediaMode = "video" | "audio";
+const POLL_INTERVAL_MS = 1000;
 
-let currentInfo: VideoInfo | null = null;
-
-function formatDuration(seconds: number | null): string {
-  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) {
-    return "Duration unknown";
+function formatBytes(bytes: number): string {
+  if (bytes < 1000) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1000;
+  let idx = 0;
+  while (value >= 1000 && idx < units.length - 1) {
+    value /= 1000;
+    idx += 1;
   }
+  const num = value >= 100 ? value.toFixed(0) : value.toFixed(1);
+  return `${num} ${units[idx]}`;
+}
+
+function formatSpeed(bps: number | null): string {
+  if (bps === null || !Number.isFinite(bps) || bps <= 0) return "";
+  return `${formatBytes(bps)}/s`;
+}
+
+function formatEta(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return "";
   const total = Math.floor(seconds);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+  return h > 0 ? `ETA ${h}:${pad(m)}:${pad(s)}` : `ETA ${m}:${pad(s)}`;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unitIdx = 0;
-  while (value >= 1024 && unitIdx < units.length - 1) {
-    value /= 1024;
-    unitIdx += 1;
+function buildMetaLine(job: DownloadJob): string {
+  const parts: string[] = [job.label];
+
+  const pct = Math.max(0, Math.min(100, job.progress_percent || 0));
+  if (job.status === "downloading" || job.status === "merging") {
+    parts.push(`${pct.toFixed(1)}%`);
+  } else if (job.status === "completed") {
+    parts.push("100%");
   }
-  const formatted = value >= 100 ? value.toFixed(0) : value.toFixed(1);
-  return `${formatted} ${units[unitIdx]}`;
+
+  if (job.status === "completed" && job.total_bytes !== null) {
+    parts.push(formatBytes(job.total_bytes));
+  } else if (job.status === "downloading") {
+    if (job.total_bytes !== null) {
+      parts.push(`${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`);
+    } else if (job.downloaded_bytes > 0) {
+      parts.push(formatBytes(job.downloaded_bytes));
+    }
+    const speed = formatSpeed(job.speed_bytes_per_sec);
+    if (speed) parts.push(speed);
+    const eta = formatEta(job.eta_seconds);
+    if (eta) parts.push(eta);
+  }
+
+  return parts.join(" • ");
 }
 
-function formatOptionSize(sizeBytes: number | null, isEstimate: boolean): string {
-  if (sizeBytes === null) {
-    return "size unknown";
+function createJobCard(
+  job: DownloadJob,
+  onOpenFolder: () => void
+): HTMLLIElement {
+  const li = document.createElement("li");
+  li.className = "job-card";
+
+  // Thumbnail
+  const thumbWrap = document.createElement("div");
+  thumbWrap.className = "job-thumb-wrap";
+  if (job.thumbnail_url) {
+    const img = document.createElement("img");
+    img.className = "job-thumb";
+    img.alt = "";
+    img.referrerPolicy = "no-referrer";
+    img.src = job.thumbnail_url;
+    img.addEventListener("error", () => {
+      thumbWrap.innerHTML = "";
+      const fallback = document.createElement("span");
+      fallback.className = "job-thumb-fallback";
+      fallback.textContent = job.mode;
+      thumbWrap.appendChild(fallback);
+    });
+    thumbWrap.appendChild(img);
+  } else {
+    const fallback = document.createElement("span");
+    fallback.className = "job-thumb-fallback";
+    fallback.textContent = job.mode;
+    thumbWrap.appendChild(fallback);
   }
-  const prefix = isEstimate ? "~" : "";
-  return `${prefix}${formatBytes(sizeBytes)}`;
+  li.appendChild(thumbWrap);
+
+  // Body
+  const body = document.createElement("div");
+  body.className = "job-body";
+
+  const top = document.createElement("div");
+  top.className = "job-top";
+
+  const title = document.createElement("div");
+  title.className = "job-title";
+  title.textContent = job.title;
+  top.appendChild(title);
+
+  const badge = document.createElement("span");
+  badge.className = `status-badge status-${job.status}`;
+  badge.textContent = job.status;
+  top.appendChild(badge);
+  body.appendChild(top);
+
+  const meta = document.createElement("div");
+  meta.className = "job-meta";
+  meta.textContent = buildMetaLine(job);
+  body.appendChild(meta);
+
+  // Progress bar
+  const track = document.createElement("div");
+  track.className = "progress-track";
+  const fill = document.createElement("div");
+  fill.className = `progress-fill is-${job.status}`;
+  const pct =
+    job.status === "completed"
+      ? 100
+      : Math.max(0, Math.min(100, job.progress_percent || 0));
+  fill.style.width = `${pct}%`;
+  track.appendChild(fill);
+  body.appendChild(track);
+
+  if (job.status === "failed" && job.error) {
+    const errEl = document.createElement("p");
+    errEl.className = "job-error";
+    errEl.textContent = job.error;
+    body.appendChild(errEl);
+  }
+
+  if (job.status === "completed") {
+    const actions = document.createElement("div");
+    actions.className = "job-actions";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-secondary";
+    btn.textContent = "Open folder";
+    btn.addEventListener("click", onOpenFolder);
+    actions.appendChild(btn);
+    body.appendChild(actions);
+  }
+
+  li.appendChild(body);
+  return li;
 }
 
 window.addEventListener("DOMContentLoaded", () => {
-  const form = document.querySelector<HTMLFormElement>("#fetch-form")!;
-  const urlInput = document.querySelector<HTMLInputElement>("#url-input")!;
-  const fetchBtn = document.querySelector<HTMLButtonElement>("#fetch-btn")!;
-  const statusMsg = document.querySelector<HTMLParagraphElement>("#status-msg")!;
-  const errorMsg = document.querySelector<HTMLParagraphElement>("#error-msg")!;
-  const resultCard = document.querySelector<HTMLElement>("#result-card")!;
-  const thumbnail = document.querySelector<HTMLImageElement>("#thumbnail")!;
-  const videoTitle = document.querySelector<HTMLHeadingElement>("#video-title")!;
-  const videoSub = document.querySelector<HTMLParagraphElement>("#video-sub")!;
-  const modeSelect = document.querySelector<HTMLSelectElement>("#mode-select")!;
-  const qualitySelect = document.querySelector<HTMLSelectElement>("#quality-select")!;
-  const sizeLine = document.querySelector<HTMLParagraphElement>("#size-line")!;
+  const openFolderBtn = document.getElementById("open-folder-btn") as HTMLButtonElement;
+  const errorBanner = document.getElementById("error-banner") as HTMLParagraphElement;
+  const emptyState = document.getElementById("empty-state") as HTMLElement;
+  const jobsList = document.getElementById("jobs-list") as HTMLUListElement;
 
-  function getActiveOptions(): Array<VideoOption | AudioOption> {
-    if (!currentInfo) return [];
-    const mode = modeSelect.value as MediaMode;
-    return mode === "audio" ? currentInfo.audio_options : currentInfo.video_options;
-  }
-
-  function updateSizeLine() {
-    const options = getActiveOptions();
-    if (options.length === 0) {
-      sizeLine.textContent = "No formats available for this selection.";
-      return;
-    }
-    const idx = Math.max(0, qualitySelect.selectedIndex);
-    const selected = options[idx] ?? options[0];
-    sizeLine.textContent = `Size: ${formatOptionSize(
-      selected.size_bytes,
-      selected.size_is_estimate
-    )}`;
-  }
-
-  function populateQualityOptions() {
-    const options = getActiveOptions();
-    qualitySelect.innerHTML = "";
-    if (options.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "No options available";
-      qualitySelect.appendChild(opt);
-      qualitySelect.disabled = true;
-      updateSizeLine();
-      return;
-    }
-    qualitySelect.disabled = false;
-    let defaultIndex = 0;
-    options.forEach((item, idx) => {
-      const opt = document.createElement("option");
-      opt.value = item.format_id;
-      opt.textContent = item.label;
-      if (item.is_default) {
-        defaultIndex = idx;
-      }
-      qualitySelect.appendChild(opt);
-    });
-    qualitySelect.selectedIndex = defaultIndex;
-    updateSizeLine();
-  }
-
-  function renderInfo(info: VideoInfo) {
-    currentInfo = info;
-    videoTitle.textContent = info.title;
-    const subParts: string[] = [formatDuration(info.duration_seconds)];
-    if (info.uploader) {
-      subParts.unshift(info.uploader);
-    }
-    videoSub.textContent = subParts.join(" • ");
-
-    if (info.thumbnail_url) {
-      thumbnail.src = info.thumbnail_url;
-      thumbnail.hidden = false;
-    } else {
-      thumbnail.removeAttribute("src");
-      thumbnail.hidden = true;
-    }
-
-    modeSelect.value = "video";
-    populateQualityOptions();
-    resultCard.hidden = false;
-  }
-
-  modeSelect.addEventListener("change", () => {
-    populateQualityOptions();
-  });
-
-  qualitySelect.addEventListener("change", () => {
-    updateSizeLine();
-  });
-
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const url = urlInput.value.trim();
-    errorMsg.hidden = true;
-    errorMsg.textContent = "";
-    resultCard.hidden = true;
-    currentInfo = null;
-
-    if (!url) {
-      errorMsg.textContent = "Please enter a video URL.";
-      errorMsg.hidden = false;
-      return;
-    }
-
-    fetchBtn.disabled = true;
-    statusMsg.textContent = "Fetching metadata...";
-    statusMsg.hidden = false;
-
+  async function openDownloadsFolder() {
+    errorBanner.hidden = true;
     try {
-      const info = await invoke<VideoInfo>("get_video_info", { url });
-      renderInfo(info);
+      await invoke("open_downloads_folder");
     } catch (err) {
-      errorMsg.textContent = typeof err === "string" ? err : String(err);
-      errorMsg.hidden = false;
-    } finally {
-      fetchBtn.disabled = false;
-      statusMsg.hidden = true;
+      errorBanner.textContent = typeof err === "string" ? err : String(err);
+      errorBanner.hidden = false;
     }
-  });
+  }
+
+  openFolderBtn.addEventListener("click", openDownloadsFolder);
+
+  async function refreshJobs() {
+    try {
+      const jobs = await invoke<DownloadJob[]>("list_jobs");
+      errorBanner.hidden = true;
+      emptyState.hidden = jobs.length > 0;
+      jobsList.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      for (const job of jobs) {
+        frag.appendChild(createJobCard(job, openDownloadsFolder));
+      }
+      jobsList.appendChild(frag);
+    } catch (err) {
+      errorBanner.textContent = typeof err === "string" ? err : String(err);
+      errorBanner.hidden = false;
+    }
+  }
+
+  void refreshJobs();
+  window.setInterval(() => {
+    void refreshJobs();
+  }, POLL_INTERVAL_MS);
 });

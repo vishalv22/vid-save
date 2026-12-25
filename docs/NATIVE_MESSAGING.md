@@ -1,6 +1,6 @@
 # vid-save — Native Messaging
 
-This document describes how the **vid-save** Chromium extension talks to the local Rust native messaging host (`vid-save-host.exe`) introduced in Milestone 4A.
+This document describes how the **vid-save** Chromium extension talks to the local Rust native messaging host (`vid-save-host.exe`).
 
 ## Identifiers
 
@@ -11,6 +11,9 @@ This document describes how the **vid-save** Chromium extension talks to the loc
 | Pinned extension ID | `nclphdaahecnbcgggmloenilacidajbg` |
 | Allowed origin | `chrome-extension://nclphdaahecnbcgggmloenilacidajbg/` |
 | Dev install directory | `%LOCALAPPDATA%\vid-save\native-host\` |
+| Jobs store directory | `%LOCALAPPDATA%\vid-save\jobs\<id>.json` |
+| App heartbeat file | `%LOCALAPPDATA%\vid-save\app.heartbeat` |
+| Output downloads folder | `%USERPROFILE%\Downloads\vid-save\` (fixed; extension cannot pick paths) |
 | Private key (gitignored!) | `secrets/extension-key.pem` — **back this up securely** |
 
 ## Wire Protocol
@@ -33,29 +36,46 @@ Standard Chrome Native Messaging over `stdin` / `stdout`:
 { "id": "req-2", "type": "get_video_info", "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ" }
 ```
 
+```json
+{
+  "id": "req-3",
+  "type": "download",
+  "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+  "title": "Big Buck Bunny",
+  "thumbnail_url": "https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg",
+  "mode": "video",
+  "format_id": "134",
+  "audio_format_id": "140",
+  "label": "360p MP4",
+  "size_bytes": 12345678
+}
+```
+
 ### Response Schema (host → extension)
 
-Success:
+- `ping`: `{ "id": "req-1", "ok": true, "result": { "host": "com.vidsave.host", "version": "0.1.0" } }`
+- `get_video_info`: `{ "id": "req-2", "ok": true, "result": <VideoInfo from METADATA_CONTRACT.md> }`
+- `download`: `{ "id": "req-3", "ok": true, "result": { "job_id": "...", "status": "queued" } }`
+- Error: `{ "id": "...", "ok": false, "error": "Human-readable error message" }`
 
-```json
-{ "id": "req-1", "ok": true, "result": { "host": "com.vidsave.host", "version": "0.1.0" } }
-```
+## Download Job Flow (Milestone 4B)
 
-For `get_video_info`, `result` matches [METADATA_CONTRACT.md](METADATA_CONTRACT.md).
+1. Extension sends `download` with URL, title, thumbnail URL, mode (`video`/`audio`), `format_id`, optional `audio_format_id`, label, and size.
+2. Host validates strictly: `http`/`https` URL, `mode` enum, `format_id` and `audio_format_id` matching `^[A-Za-z0-9._-]+$`.
+3. Host writes `%LOCALAPPDATA%\vid-save\jobs\<id>.json` atomically (temp file → sync → rename) with status `queued`.
+4. Host spawns a detached worker copy of itself (`vid-save-host.exe --run-job <id>`) with no console window so the download survives popup/browser closing.
+5. Host performs a best-effort launch of the desktop app only if `%LOCALAPPDATA%\vid-save\app.heartbeat` is missing or older than 5 seconds. The job never fails if the desktop exe is not found.
+6. Host replies immediately with `{ "job_id", "status": "queued" }`.
+7. Worker runs `yt-dlp.exe` (with `--ffmpeg-location` pointing to `ffmpeg.exe`), parses structured progress lines, updates the job JSON at most ~2×/second (`downloading` → `merging` → `completed` / `failed`).
+8. Desktop app writes `app.heartbeat` every 2 seconds and refreshes the downloads list via `list_jobs` every 1 second.
 
-Error:
+## Sidecar Resolution Order
 
-```json
-{ "id": "req-2", "ok": false, "error": "Human-readable error message" }
-```
+Both `vid-save-host` and the desktop app share `crates/vid-save-core`, resolving `yt-dlp.exe` and `ffmpeg.exe` in this order:
 
-## `yt-dlp` Resolution Order (Host & Desktop)
-
-Both `vid-save-host` and the desktop app share `crates/vid-save-core`, which resolves `yt-dlp` in this order:
-
-1. `VID_SAVE_YTDLP` environment variable
-2. `yt-dlp.exe` (or `yt-dlp-x86_64-pc-windows-msvc.exe`) next to the running executable
-3. Dev sidecar path in this repository (`apps/desktop/src-tauri/binaries/yt-dlp-x86_64-pc-windows-msvc.exe`)
+1. `VID_SAVE_YTDLP` / `VID_SAVE_FFMPEG` environment variable
+2. Next to the running executable
+3. Dev sidecar path in this repository (`apps/desktop/src-tauri/binaries/`)
 4. System `PATH`
 
 ## Registry Keys (`HKCU`)
@@ -71,10 +91,11 @@ Both `vid-save-host` and the desktop app share `crates/vid-save-core`, which res
 ## Install / Uninstall (Dev)
 
 ```powershell
-# 1. Fetch yt-dlp sidecar (if not already present)
+# 1. Fetch yt-dlp and ffmpeg sidecars (if not already present)
 pwsh -ExecutionPolicy Bypass -File scripts/fetch-ytdlp.ps1
+pwsh -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg.ps1
 
-# 2. Build and install native host + register HKCU keys
+# 2. Build and install native host + sidecars + register HKCU keys
 pwsh -ExecutionPolicy Bypass -File scripts/install-native-host.ps1
 
 # Uninstall (removes registry keys and %LOCALAPPDATA%\vid-save\native-host\)
@@ -85,4 +106,4 @@ pwsh -ExecutionPolicy Bypass -File scripts/uninstall-native-host.ps1
 
 The RSA-2048 public key is embedded in `extension/manifest.json` under `"key"` so Chromium always assigns the ID `nclphdaahecnbcgggmloenilacidajbg`.
 
-The matching private key at `secrets/extension-key.pem` is **gitignored** and must **never** be committed. Store a backup outside this repository (if lost, a new keypair would produce a different extension ID).
+The matching private key at `secrets/extension-key.pem` is **gitignored** and must **never** be committed. Store a backup outside this repository.

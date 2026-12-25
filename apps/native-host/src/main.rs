@@ -1,6 +1,19 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::{self, ErrorKind, Read, Write};
+use std::fs;
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use vid_save_core::{
+    DownloadJob, DownloadRequest, JobStatus, OutputEvent, build_download_args, downloads_dir,
+    format_ytdlp_error, is_heartbeat_fresh, load_job, new_queued_job, now_millis,
+    parse_already_downloaded_path, parse_output_line, resolve_ffmpeg_path, resolve_ytdlp_path,
+    save_job, validate_download_request,
+};
 
 const HOST_NAME: &str = "com.vidsave.host";
 const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -11,6 +24,12 @@ const MAX_INCOMING_MESSAGE_BYTES: usize = 64 * 1024;
 /// Chrome's strict maximum size for host -> extension messages (1 MB).
 const MAX_OUTGOING_MESSAGE_BYTES: usize = 1024 * 1024;
 
+/// Maximum age before the desktop app heartbeat is considered stale.
+const HEARTBEAT_MAX_AGE: Duration = Duration::from_secs(5);
+
+/// Minimum interval between progress file writes while downloading (~2x/sec).
+const PROGRESS_WRITE_INTERVAL: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Deserialize)]
 struct IncomingMessage {
     id: String,
@@ -18,6 +37,8 @@ struct IncomingMessage {
     msg_type: String,
     #[serde(default)]
     url: Option<String>,
+    #[serde(flatten)]
+    extra: Value,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -119,6 +140,134 @@ fn write_response<W: Write>(writer: &mut W, msg: OutgoingMessage) -> io::Result<
     writer.flush()
 }
 
+/// Spawns a detached copy of this host binary running `--run-job <id>`.
+fn spawn_detached_worker(job_id: &str) -> Result<(), String> {
+    let host_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to determine host executable path: {e}"))?;
+
+    let mut cmd = Command::new(&host_exe);
+    cmd.args(["--run-job", job_id])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+
+    cmd.spawn()
+        .map_err(|e| format!("Failed to spawn background download worker: {e}"))?;
+    Ok(())
+}
+
+fn find_desktop_app_exe() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+
+    if let Ok(host_exe) = std::env::current_exe()
+        && let Some(dir) = host_exe.parent()
+    {
+        candidates.push(dir.join("vid-save.exe"));
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join("vid-save.exe"));
+        }
+    }
+
+    if let Ok(app_dir) = vid_save_core::app_data_dir() {
+        candidates.push(app_dir.join("vid-save.exe"));
+    }
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    candidates.push(repo_root.join("target").join("debug").join("vid-save.exe"));
+    candidates.push(repo_root.join("target").join("release").join("vid-save.exe"));
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Best-effort launch of the desktop app if its heartbeat is missing or stale.
+/// Never fails the download job.
+fn maybe_launch_desktop_app() {
+    if is_heartbeat_fresh(HEARTBEAT_MAX_AGE) {
+        return;
+    }
+    let Some(app_exe) = find_desktop_app_exe() else {
+        eprintln!("[vid-save-host] desktop app executable not found; skipping launch");
+        return;
+    };
+
+    let mut cmd = Command::new(&app_exe);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+
+    if let Err(e) = cmd.spawn() {
+        eprintln!(
+            "[vid-save-host] best-effort desktop app launch failed ({}): {e}",
+            app_exe.display()
+        );
+    }
+}
+
+fn handle_download_message(id: String, url: Option<String>, extra: Value) -> OutgoingMessage {
+    // Reconstruct the full download request object including top-level `url`.
+    let mut obj = match extra {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    if let Some(u) = url {
+        obj.insert("url".to_string(), Value::String(u));
+    }
+
+    let req: DownloadRequest = match serde_json::from_value(Value::Object(obj)) {
+        Ok(parsed) => parsed,
+        Err(e) => return OutgoingMessage::error(id, format!("Invalid download request: {e}")),
+    };
+
+    let validated = match validate_download_request(&req) {
+        Ok(v) => v,
+        Err(err) => return OutgoingMessage::error(id, err),
+    };
+
+    let job = new_queued_job(validated);
+    if let Err(err) = save_job(&job) {
+        return OutgoingMessage::error(id, format!("Failed to save download job: {err}"));
+    }
+
+    if let Err(err) = spawn_detached_worker(&job.id) {
+        let mut failed_job = job;
+        failed_job.status = JobStatus::Failed;
+        failed_job.error = Some(err.clone());
+        failed_job.updated_at = now_millis();
+        let _ = save_job(&failed_job);
+        return OutgoingMessage::error(id, err);
+    }
+
+    // Best-effort launch after worker is already spawned.
+    maybe_launch_desktop_app();
+
+    OutgoingMessage::success(
+        id,
+        json!({
+            "job_id": job.id,
+            "status": "queued",
+        }),
+    )
+}
+
 /// Handles one raw JSON request payload without ever panicking.
 fn handle_raw_request<F>(raw: &[u8], fetcher: F) -> OutgoingMessage
 where
@@ -127,7 +276,6 @@ where
     let req: IncomingMessage = match serde_json::from_slice(raw) {
         Ok(parsed) => parsed,
         Err(e) => {
-            // Best-effort extraction of `id` so the caller can correlate errors.
             let id = serde_json::from_slice::<Value>(raw)
                 .ok()
                 .and_then(|v| v.get("id").and_then(Value::as_str).map(ToOwned::to_owned))
@@ -162,11 +310,246 @@ where
                 Err(err) => OutgoingMessage::error(req.id, err),
             }
         }
+        "download" => handle_download_message(req.id, req.url, req.extra),
         other => OutgoingMessage::error(req.id, format!("Unknown message type: {other}")),
     }
 }
 
+fn mark_job_failed(job: &mut DownloadJob, message: impl Into<String>) {
+    job.status = JobStatus::Failed;
+    job.error = Some(message.into());
+    job.speed_bytes_per_sec = None;
+    job.eta_seconds = None;
+    job.updated_at = now_millis();
+    let _ = save_job(job);
+}
+
+enum WorkerEvent {
+    StdoutLine(String),
+    StderrLine(String),
+}
+
+fn run_worker(job_id: &str) {
+    let mut job = match load_job(job_id) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("[vid-save-host] failed to load job {job_id}: {e}");
+            return;
+        }
+    };
+
+    let ytdlp_path = match resolve_ytdlp_path() {
+        Ok(p) => p,
+        Err(e) => {
+            mark_job_failed(&mut job, e);
+            return;
+        }
+    };
+
+    let ffmpeg_path = match resolve_ffmpeg_path() {
+        Ok(p) => p,
+        Err(e) => {
+            mark_job_failed(&mut job, e);
+            return;
+        }
+    };
+
+    let ffmpeg_dir = match ffmpeg_path.parent() {
+        Some(dir) => dir.to_path_buf(),
+        None => {
+            mark_job_failed(&mut job, "Could not determine ffmpeg directory.");
+            return;
+        }
+    };
+
+    let output_dir = match downloads_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            mark_job_failed(&mut job, e);
+            return;
+        }
+    };
+
+    if let Err(e) = fs::create_dir_all(&output_dir) {
+        mark_job_failed(
+            &mut job,
+            format!("Failed to create output folder ({}): {e}", output_dir.display()),
+        );
+        return;
+    }
+
+    job.status = JobStatus::Downloading;
+    job.error = None;
+    job.updated_at = now_millis();
+    if let Err(e) = save_job(&job) {
+        eprintln!("[vid-save-host] failed to persist downloading status: {e}");
+    }
+
+    let args = build_download_args(&job, &ffmpeg_dir, &output_dir);
+    let mut cmd = Command::new(&ytdlp_path);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            mark_job_failed(
+                &mut job,
+                format!("Failed to start yt-dlp ({}): {e}", ytdlp_path.display()),
+            );
+            return;
+        }
+    };
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let (tx, rx) = mpsc::channel::<WorkerEvent>();
+
+    let stdout_handle = stdout_pipe.map(|pipe| {
+        let tx_out = tx.clone();
+        thread::spawn(move || {
+            let reader = BufReader::new(pipe);
+            for line in reader.lines().map_while(Result::ok) {
+                if tx_out.send(WorkerEvent::StdoutLine(line)).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+
+    let stderr_handle = stderr_pipe.map(|pipe| {
+        let tx_err = tx.clone();
+        thread::spawn(move || {
+            let reader = BufReader::new(pipe);
+            for line in reader.lines().map_while(Result::ok) {
+                if tx_err.send(WorkerEvent::StderrLine(line)).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    drop(tx);
+
+    let mut stderr_lines: Vec<String> = Vec::new();
+    let mut last_write = Instant::now();
+    let mut dirty = false;
+    let mut final_file: Option<String> = None;
+    let mut already_downloaded_file: Option<String> = None;
+
+    for event in rx {
+        match event {
+            WorkerEvent::StderrLine(line) => {
+                if stderr_lines.len() < 100 {
+                    stderr_lines.push(line);
+                }
+            }
+            WorkerEvent::StdoutLine(line) => {
+                if let Some(parsed) = parse_output_line(&line) {
+                    match parsed {
+                        OutputEvent::Progress(update) => {
+                            if let Some(downloaded) = update.downloaded_bytes {
+                                job.downloaded_bytes = downloaded;
+                            }
+                            if let Some(total) = update.total_bytes {
+                                job.total_bytes = Some(total);
+                            }
+                            if let Some(pct) = update.percent {
+                                // Keep progress monotonic when merging multiple streams isn't yet finished.
+                                if job.status == JobStatus::Downloading {
+                                    job.progress_percent = pct;
+                                }
+                            }
+                            job.speed_bytes_per_sec = update.speed_bytes_per_sec;
+                            job.eta_seconds = update.eta_seconds;
+                            dirty = true;
+
+                            if last_write.elapsed() >= PROGRESS_WRITE_INTERVAL {
+                                job.updated_at = now_millis();
+                                let _ = save_job(&job);
+                                last_write = Instant::now();
+                                dirty = false;
+                            }
+                        }
+                        OutputEvent::Merging => {
+                            job.status = JobStatus::Merging;
+                            job.speed_bytes_per_sec = None;
+                            job.eta_seconds = None;
+                            job.updated_at = now_millis();
+                            let _ = save_job(&job);
+                            last_write = Instant::now();
+                            dirty = false;
+                        }
+                        OutputEvent::FinalFile(path) => {
+                            final_file = Some(path);
+                        }
+                    }
+                } else if let Some(existing_path) = parse_already_downloaded_path(&line) {
+                    already_downloaded_file = Some(existing_path);
+                }
+            }
+        }
+    }
+
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+
+    if dirty {
+        job.updated_at = now_millis();
+        let _ = save_job(&job);
+    }
+
+    let exit_status = match child.wait() {
+        Ok(status) => status,
+        Err(e) => {
+            mark_job_failed(&mut job, format!("Failed waiting for yt-dlp: {e}"));
+            return;
+        }
+    };
+
+    if exit_status.success() {
+        let resolved_output = final_file.or(already_downloaded_file);
+        if let Some(ref p) = resolved_output {
+            let meta = fs::metadata(Path::new(p)).ok();
+            if let Some(m) = meta {
+                job.total_bytes = Some(m.len());
+                job.downloaded_bytes = m.len();
+            }
+        }
+        job.status = JobStatus::Completed;
+        job.progress_percent = 100.0;
+        job.speed_bytes_per_sec = None;
+        job.eta_seconds = Some(0);
+        job.output_path = resolved_output;
+        job.error = None;
+        job.updated_at = now_millis();
+        let _ = save_job(&job);
+    } else {
+        let stderr_text = stderr_lines.join("\n");
+        let err_msg = format_ytdlp_error(&stderr_text, exit_status.code());
+        mark_job_failed(&mut job, err_msg);
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() == 3 && args[1] == "--run-job" {
+        run_worker(&args[2]);
+        return;
+    }
+
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = io::BufReader::new(stdin.lock());
@@ -175,9 +558,8 @@ fn main() {
     loop {
         let payload = match read_message(&mut reader) {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => break, // stdin closed cleanly
+            Ok(None) => break,
             Err(e) => {
-                // Only write protocol messages to stdout; diagnostics go to stderr.
                 eprintln!("[vid-save-host] protocol read error: {e}");
                 let _ = write_response(
                     &mut writer,
@@ -222,7 +604,6 @@ mod tests {
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["result"]["hello"], "world");
 
-        // Next read hits clean EOF
         assert_eq!(read_message(&mut cursor).expect("eof ok"), None);
     }
 
@@ -318,6 +699,21 @@ mod tests {
         assert_eq!(resp.id, "g2");
         assert!(resp.ok);
         assert_eq!(resp.result.unwrap()["title"], "Test");
+    }
+
+    #[test]
+    fn download_message_rejects_invalid_payloads() {
+        let bad_fmt = br#"{"id":"d1","type":"download","url":"https://example.com/v","mode":"video","format_id":"22;calc"}"#;
+        let resp = handle_raw_request(bad_fmt, |_| unreachable!());
+        assert_eq!(resp.id, "d1");
+        assert!(!resp.ok);
+        assert!(resp.error.unwrap().contains("Invalid format_id"));
+
+        let bad_mode = br#"{"id":"d2","type":"download","url":"https://example.com/v","mode":"other","format_id":"22"}"#;
+        let resp = handle_raw_request(bad_mode, |_| unreachable!());
+        assert_eq!(resp.id, "d2");
+        assert!(!resp.ok);
+        assert!(resp.error.unwrap().contains("Invalid download mode"));
     }
 
     #[test]

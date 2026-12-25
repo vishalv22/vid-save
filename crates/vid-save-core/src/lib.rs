@@ -1,3 +1,14 @@
+pub mod jobs;
+pub use jobs::{
+    DownloadJob, DownloadMode, DownloadRequest, JobStatus, OutputEvent, ProgressUpdate,
+    ValidatedDownloadRequest, app_data_dir, build_download_args, downloads_dir,
+    generate_job_id, heartbeat_path, is_heartbeat_fresh, is_heartbeat_fresh_at,
+    is_valid_format_id, is_valid_job_id, jobs_dir, list_jobs, list_jobs_in_dir, load_job,
+    load_job_in_dir, new_queued_job, now_millis, parse_already_downloaded_path,
+    parse_output_line, resolve_ffmpeg_path, save_job, save_job_in_dir,
+    validate_download_request, write_heartbeat, write_heartbeat_to,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -251,7 +262,7 @@ pub fn fetch_video_info_sync(raw_url: &str) -> Result<VideoInfo, String> {
 }
 
 
-fn format_ytdlp_error(stderr: &str, exit_code: Option<i32>) -> String {
+pub fn format_ytdlp_error(stderr: &str, exit_code: Option<i32>) -> String {
     let cleaned: Vec<&str> = stderr
         .lines()
         .map(str::trim)

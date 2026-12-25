@@ -239,6 +239,12 @@ button {
   cursor: wait;
 }
 
+.btn-primary.is-sent {
+  background: #166534;
+  color: #dcfce7;
+  opacity: 1;
+}
+
 .btn-secondary {
   padding: 8px 18px;
   background: var(--surface);
@@ -266,6 +272,12 @@ button:focus-visible {
   text-align: center;
   font-size: 12px;
   line-height: 1.35;
+}
+
+.send-feedback.is-success {
+  border-color: #245c38;
+  background: #12291b;
+  color: #bbf7d0;
 }
 
 [hidden] {

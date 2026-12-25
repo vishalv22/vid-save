@@ -121,8 +121,8 @@ export function buildDownloadLabel(option) {
 /**
  * Builds the download job payload passed to sendDownloadJob(job).
  */
-export function buildDownloadJob(url, mode, option) {
-  return {
+export function buildDownloadJob(url, mode, option, meta = {}) {
+  const job = {
     url,
     mode: mode === "audio" ? "audio" : "video",
     format_id: option.format_id,
@@ -131,4 +131,13 @@ export function buildDownloadJob(url, mode, option) {
     size_bytes: option.size_bytes ?? null,
     size_is_estimate: Boolean(option.size_is_estimate),
   };
+  if (meta && typeof meta === "object") {
+    if (typeof meta.title === "string" && meta.title.trim()) {
+      job.title = meta.title;
+    }
+    if (typeof meta.thumbnail_url === "string" && meta.thumbnail_url.trim()) {
+      job.thumbnail_url = meta.thumbnail_url;
+    }
+  }
+  return job;
 }

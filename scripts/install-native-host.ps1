@@ -28,13 +28,18 @@ $HostName = "com.vidsave.host"
 $InstallDir = Join-Path $env:LOCALAPPDATA "vid-save\native-host"
 $ManifestPath = Join-Path $RepoRoot "extension\manifest.json"
 $YtDlpSource = Join-Path $RepoRoot "apps\desktop\src-tauri\binaries\yt-dlp-x86_64-pc-windows-msvc.exe"
+$FfmpegSource = Join-Path $RepoRoot "apps\desktop\src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe"
 $BuiltHostExe = Join-Path $RepoRoot "target\release\vid-save-host.exe"
 $InstalledHostExe = Join-Path $InstallDir "vid-save-host.exe"
 $InstalledYtDlpExe = Join-Path $InstallDir "yt-dlp.exe"
+$InstalledFfmpegExe = Join-Path $InstallDir "ffmpeg.exe"
 $HostManifestPath = Join-Path $InstallDir "$HostName.json"
 
 if (-not (Test-Path $YtDlpSource)) {
   throw "yt-dlp sidecar not found at $YtDlpSource. Run scripts/fetch-ytdlp.ps1 first."
+}
+if (-not (Test-Path $FfmpegSource)) {
+  throw "ffmpeg sidecar not found at $FfmpegSource. Run scripts/fetch-ffmpeg.ps1 first."
 }
 if (-not (Test-Path $ManifestPath)) {
   throw "extension/manifest.json not found at $ManifestPath."
@@ -76,6 +81,7 @@ if (-not (Test-Path $BuiltHostExe)) {
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 Copy-Item -Path $BuiltHostExe -Destination $InstalledHostExe -Force
 Copy-Item -Path $YtDlpSource -Destination $InstalledYtDlpExe -Force
+Copy-Item -Path $FfmpegSource -Destination $InstalledFfmpegExe -Force
 
 $HostManifest = [ordered]@{
   name            = $HostName
@@ -104,5 +110,6 @@ Write-Host ""
 Write-Host "OK: Installed $HostName"
 Write-Host "  Host binary : $InstalledHostExe"
 Write-Host "  yt-dlp      : $InstalledYtDlpExe"
+Write-Host "  ffmpeg      : $InstalledFfmpegExe"
 Write-Host "  Manifest    : $HostManifestPath"
 Write-Host "  Origin      : chrome-extension://$ExtensionId/"

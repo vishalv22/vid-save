@@ -3,6 +3,7 @@
 
 const NATIVE_HOST_NAME = "com.vidsave.host";
 const FETCH_TIMEOUT_MS = 70_000;
+const DOWNLOAD_TIMEOUT_MS = 15_000;
 const HOST_NOT_INSTALLED_MSG =
   "vid-save app is not installed yet. Run the installer, then try again.";
 
@@ -31,11 +32,7 @@ function mapNativeDisconnectError(rawMessage) {
   return HOST_NOT_INSTALLED_MSG;
 }
 
-/**
- * Fetches normalized video metadata matching docs/METADATA_CONTRACT.md
- * via Chrome Native Messaging to com.vidsave.host.
- */
-export function fetchVideoInfo(url) {
+function sendNativeMessage(payload, timeoutMs) {
   return new Promise((resolve, reject) => {
     const id = nextRequestId();
     let settled = false;
@@ -61,11 +58,12 @@ export function fetchVideoInfo(url) {
     }
 
     timer = setTimeout(() => {
+      const secs = Math.round(timeoutMs / 1000);
       finish(
         reject,
-        new Error("Timed out after 70 seconds waiting for vid-save host.")
+        new Error(`Timed out after ${secs} seconds waiting for vid-save host.`)
       );
-    }, FETCH_TIMEOUT_MS);
+    }, timeoutMs);
 
     try {
       port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
@@ -99,11 +97,7 @@ export function fetchVideoInfo(url) {
     });
 
     try {
-      port.postMessage({
-        id,
-        type: "get_video_info",
-        url,
-      });
+      port.postMessage({ id, ...payload });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       finish(reject, new Error(mapNativeDisconnectError(msg)));
@@ -112,11 +106,17 @@ export function fetchVideoInfo(url) {
 }
 
 /**
- * Download execution is not wired up yet in Milestone 4A.
- * Milestone 4B will implement real job handoff to the desktop app here.
+ * Fetches normalized video metadata matching docs/METADATA_CONTRACT.md
+ * via Chrome Native Messaging to com.vidsave.host.
  */
-export async function sendDownloadJob(_job) {
-  throw new Error(
-    "Downloading is not wired up yet. Real downloads arrive in Milestone 4B."
-  );
+export function fetchVideoInfo(url) {
+  return sendNativeMessage({ type: "get_video_info", url }, FETCH_TIMEOUT_MS);
+}
+
+/**
+ * Queues a real download job via Chrome Native Messaging to com.vidsave.host.
+ * Resolves with `{ job_id, status: "queued" }` immediately once queued.
+ */
+export function sendDownloadJob(job) {
+  return sendNativeMessage({ type: "download", ...job }, DOWNLOAD_TIMEOUT_MS);
 }

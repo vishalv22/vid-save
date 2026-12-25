@@ -8,7 +8,8 @@ import {
   isSupportedPageUrl,
 } from "./popup-logic.js";
 
-const FEEDBACK_RESET_DELAY_MS = 2500;
+const SENT_RESET_DELAY_MS = 1200;
+const ERROR_RESET_DELAY_MS = 2500;
 
 const els = {
   stateLoading: document.getElementById("state-loading"),
@@ -195,24 +196,38 @@ els.downloadBtn.addEventListener("click", async () => {
   if (!selected || isSending) return;
 
   const mode = els.formatSelect.value;
-  const job = buildDownloadJob(currentUrl, mode, selected);
+  const job = buildDownloadJob(currentUrl, mode, selected, {
+    title: currentInfo?.title,
+    thumbnail_url: currentInfo?.thumbnail_url,
+  });
 
   setControlsLocked(true);
+  els.downloadBtn.classList.remove("is-sent");
   els.downloadBtn.textContent = "Sending…";
+  els.sendFeedback.classList.remove("is-success");
   els.sendFeedback.hidden = true;
   els.sendFeedback.textContent = "";
 
+  let delayMs = ERROR_RESET_DELAY_MS;
   try {
     await sendDownloadJob(job);
+    els.downloadBtn.classList.add("is-sent");
+    els.downloadBtn.textContent = "Sent to vid-save";
+    els.sendFeedback.classList.add("is-success");
+    els.sendFeedback.textContent = "Download started in vid-save.";
+    els.sendFeedback.hidden = false;
+    delayMs = SENT_RESET_DELAY_MS;
   } catch (err) {
     els.sendFeedback.textContent =
       err instanceof Error ? err.message : "Failed to send download job.";
     els.sendFeedback.hidden = false;
   }
 
-  await new Promise((resolve) => setTimeout(resolve, FEEDBACK_RESET_DELAY_MS));
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
 
   // Return popup to normal ready state with the same selections kept.
+  els.downloadBtn.classList.remove("is-sent");
+  els.sendFeedback.classList.remove("is-success");
   els.sendFeedback.hidden = true;
   els.sendFeedback.textContent = "";
   setControlsLocked(false);
