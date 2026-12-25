@@ -1,8 +1,4 @@
-import {
-  IS_MOCK_PROVIDER,
-  fetchVideoInfo,
-  sendDownloadJob,
-} from "./data-provider.js";
+import { fetchVideoInfo, sendDownloadJob } from "./data-provider.js";
 import {
   buildDownloadJob,
   buildDownloadLabel,
@@ -12,10 +8,9 @@ import {
   isSupportedPageUrl,
 } from "./popup-logic.js";
 
-const SENT_RESET_DELAY_MS = 1200;
+const FEEDBACK_RESET_DELAY_MS = 2500;
 
 const els = {
-  mockBadge: document.getElementById("mock-badge"),
   stateLoading: document.getElementById("state-loading"),
   stateUnsupported: document.getElementById("state-unsupported"),
   stateError: document.getElementById("state-error"),
@@ -23,6 +18,7 @@ const els = {
   errorText: document.getElementById("error-text"),
   retryBtn: document.getElementById("retry-btn"),
   thumbnail: document.getElementById("thumbnail"),
+  thumbnailPlaceholder: document.getElementById("thumbnail-placeholder"),
   durationBadge: document.getElementById("duration-badge"),
   videoTitle: document.getElementById("video-title"),
   videoUploader: document.getElementById("video-uploader"),
@@ -42,6 +38,26 @@ function showState(name) {
   els.stateError.hidden = name !== "error";
   els.stateReady.hidden = name !== "ready";
 }
+
+function showThumbnailPlaceholder() {
+  els.thumbnail.hidden = true;
+  els.thumbnail.removeAttribute("src");
+  els.thumbnailPlaceholder.hidden = false;
+}
+
+function setThumbnail(url) {
+  if (!url) {
+    showThumbnailPlaceholder();
+    return;
+  }
+  els.thumbnailPlaceholder.hidden = true;
+  els.thumbnail.hidden = false;
+  els.thumbnail.src = url;
+}
+
+els.thumbnail.addEventListener("error", () => {
+  showThumbnailPlaceholder();
+});
 
 function getSelectedOption() {
   const mode = els.formatSelect.value;
@@ -87,13 +103,7 @@ function populateQualityDropdown() {
 function renderReady(info) {
   currentInfo = info;
 
-  if (info.thumbnail_url) {
-    els.thumbnail.src = info.thumbnail_url;
-    els.thumbnail.hidden = false;
-  } else {
-    els.thumbnail.removeAttribute("src");
-    els.thumbnail.hidden = true;
-  }
+  setThumbnail(info.thumbnail_url);
 
   const duration = formatDuration(info.duration_seconds);
   if (duration) {
@@ -118,14 +128,15 @@ function renderReady(info) {
   els.formatSelect.value = "video";
   populateQualityDropdown();
   els.sendFeedback.hidden = true;
-  els.downloadBtn.classList.remove("is-sent");
+  els.sendFeedback.textContent = "";
   showState("ready");
 }
 
 function setControlsLocked(locked) {
   isSending = locked;
   els.formatSelect.disabled = locked;
-  els.qualitySelect.disabled = locked || getOptionsForMode(currentInfo, els.formatSelect.value).length === 0;
+  els.qualitySelect.disabled =
+    locked || getOptionsForMode(currentInfo, els.formatSelect.value).length === 0;
   els.downloadBtn.disabled = locked || !getSelectedOption();
 }
 
@@ -149,8 +160,6 @@ async function getActiveTabUrl() {
 }
 
 async function init() {
-  els.mockBadge.hidden = !IS_MOCK_PROVIDER;
-
   try {
     const url = await getActiveTabUrl();
     if (!isSupportedPageUrl(url)) {
@@ -189,30 +198,25 @@ els.downloadBtn.addEventListener("click", async () => {
   const job = buildDownloadJob(currentUrl, mode, selected);
 
   setControlsLocked(true);
-  els.downloadBtn.classList.remove("is-sent");
   els.downloadBtn.textContent = "Sending…";
   els.sendFeedback.hidden = true;
+  els.sendFeedback.textContent = "";
 
   try {
     await sendDownloadJob(job);
-    els.downloadBtn.classList.add("is-sent");
-    els.downloadBtn.textContent = "Sent to vid-save";
-    els.sendFeedback.textContent = "Added to vid-save.";
-    els.sendFeedback.hidden = false;
-
-    await new Promise((resolve) => setTimeout(resolve, SENT_RESET_DELAY_MS));
-
-    // Return popup to normal ready state with the same selections kept.
-    els.downloadBtn.classList.remove("is-sent");
-    els.sendFeedback.hidden = true;
-    setControlsLocked(false);
-    updateDownloadButtonLabel();
   } catch (err) {
-    setControlsLocked(false);
-    els.errorText.textContent =
+    els.sendFeedback.textContent =
       err instanceof Error ? err.message : "Failed to send download job.";
-    showState("error");
+    els.sendFeedback.hidden = false;
   }
+
+  await new Promise((resolve) => setTimeout(resolve, FEEDBACK_RESET_DELAY_MS));
+
+  // Return popup to normal ready state with the same selections kept.
+  els.sendFeedback.hidden = true;
+  els.sendFeedback.textContent = "";
+  setControlsLocked(false);
+  updateDownloadButtonLabel();
 });
 
 init();

@@ -3666,7 +3666,25 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
+ "vid-save-core",
+]
+
+[[package]]
+name = "vid-save-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "url",
+]
+
+[[package]]
+name = "vid-save-host"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "vid-save-core",
 ]
 
 [[package]]

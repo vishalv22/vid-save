@@ -9,7 +9,6 @@
   --accent: #7c3aed;
   --accent-hover: #6d28d9;
   --accent-focus: #a78bfa;
-  --success: #86efac;
   --error-bg: #2f1a1d;
   --error-border: #88323c;
   --error-text: #fecaca;
@@ -60,18 +59,6 @@ body {
   font-size: 15px;
   font-weight: 600;
   letter-spacing: 0.01em;
-}
-
-.mock-badge {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #ddd6fe;
-  background: #2e1f4d;
-  border: 1px solid #4c3380;
-  border-radius: 999px;
-  padding: 2px 7px;
 }
 
 /* Shared non-ready states */
@@ -139,6 +126,19 @@ body {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.thumbnail-placeholder {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #1b1e29 0%, #141720 100%);
+}
+
+.placeholder-icon {
+  opacity: 0.45;
+  border-radius: 8px;
 }
 
 .duration-badge {
@@ -239,12 +239,6 @@ button {
   cursor: wait;
 }
 
-.btn-primary.is-sent {
-  background: #166534;
-  color: #dcfce7;
-  opacity: 1;
-}
-
 .btn-secondary {
   padding: 8px 18px;
   background: var(--surface);
@@ -264,9 +258,14 @@ button:focus-visible {
 }
 
 .send-feedback {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--error-border);
+  background: var(--error-bg);
+  color: var(--error-text);
   text-align: center;
   font-size: 12px;
-  color: var(--success);
+  line-height: 1.35;
 }
 
 [hidden] {

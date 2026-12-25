@@ -13,7 +13,6 @@
           <img src="icons/icon-32.png" alt="" class="brand-icon" width="18" height="18" />
           <h1 class="brand">vid-save</h1>
         </div>
-        <span id="mock-badge" class="mock-badge" hidden>Dev mock</span>
       </header>
 
       <!-- Loading state -->
@@ -36,7 +35,16 @@
       <!-- Ready state -->
       <section id="state-ready" class="state-ready" hidden>
         <div class="media-preview">
-          <img id="thumbnail" class="thumbnail" alt="Video thumbnail" />
+          <img
+            id="thumbnail"
+            class="thumbnail"
+            alt="Video thumbnail"
+            referrerpolicy="no-referrer"
+            hidden
+          />
+          <div id="thumbnail-placeholder" class="thumbnail-placeholder" aria-hidden="true">
+            <img src="icons/icon-48.png" alt="" width="36" height="36" class="placeholder-icon" />
+          </div>
           <span id="duration-badge" class="duration-badge" hidden></span>
         </div>
 

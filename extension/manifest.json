@@ -3,7 +3,13 @@
   "name": "vid-save",
   "version": "0.1.0",
   "description": "Send videos from supported social platforms to the vid-save Windows desktop app.",
-  "permissions": ["activeTab"],
+  "permissions": [
+    "activeTab",
+    "nativeMessaging"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' https: data:;"
+  },
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -19,5 +25,6 @@
       "48": "icons/icon-48.png",
       "128": "icons/icon-128.png"
     }
-  }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtaRH3kAUibQMRVXb3sNGL3iczw8MKE+YV9ne+JrZRGDxansGK3XZ/j3YT75EFxqMflB+Nq8igj7r7aGuj+ZsYVi9lqamEQ9Nqy43uGhOMUf5E0x7noNjotOK7vmBGse/148T0QCgmKVOAR75TJNkeWxKaQ885lHGEsDH3NCRHcUqWaWK2aYZH2rXdEUloPQiSzjFSIliBmVh0+j5AQyHjW5brkHYVbYo/wGHfhSTCoKa+zIILqjeFC72RC1fA88o7sQKuly7Z4mY11mApY/k+O8oFopMYqk3EkwbdLEVeMwgwu3zmhMkBhm9QHB4SC660YqPYb5aLY8uptYfuzrMwwIDAQAB"
 }

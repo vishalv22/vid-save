@@ -77,19 +77,21 @@
 Chromium browsers discover native messaging hosts via a host manifest JSON file referenced by a Windows registry key.
 
 ### Host Identifier
-`com.vidsave.native_host`
+`com.vidsave.host`
 
-### Host Manifest (`com.vidsave.native_host.json`)
-Installed alongside the desktop app (e.g., under the app's install directory or `%LOCALAPPDATA%\vid-save\`):
+See [NATIVE_MESSAGING.md](NATIVE_MESSAGING.md) for the exact wire protocol, pinned extension ID, and install/uninstall scripts.
+
+### Host Manifest (`com.vidsave.host.json`)
+Installed in `%LOCALAPPDATA%\vid-save\native-host\` (dev) or alongside the desktop app (NSIS installer):
 
 ```json
 {
-  "name": "com.vidsave.native_host",
+  "name": "com.vidsave.host",
   "description": "vid-save native messaging host",
-  "path": "C:\\Path\\To\\vid-save-native-host.exe",
+  "path": "C:\\Users\\<user>\\AppData\\Local\\vid-save\\native-host\\vid-save-host.exe",
   "type": "stdio",
   "allowed_origins": [
-    "chrome-extension://<FIXED_EXTENSION_ID>/"
+    "chrome-extension://nclphdaahecnbcgggmloenilacidajbg/"
   ]
 }
 ```
@@ -97,13 +99,12 @@ Installed alongside the desktop app (e.g., under the app's install directory or 
 ### Windows Registry Keys (Per-User, `HKCU`)
 Using `HKCU` avoids requiring administrator elevation during per-user installs:
 
-- Google Chrome: `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.vidsave.native_host`
-- Microsoft Edge: `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.vidsave.native_host`
-- Brave: `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.vidsave.native_host`
-- Chromium: `HKCU\Software\Chromium\NativeMessagingHosts\com.vidsave.native_host`
+- Google Chrome: `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.vidsave.host`
+- Microsoft Edge: `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.vidsave.host`
+- Brave: `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.vidsave.host`
 
-Each key's `(Default)` string value points to the full path of `com.vidsave.native_host.json`.
-The NSIS installer (Milestone 6) will write these entries on install and remove them on uninstall.
+Each key's `(Default)` string value points to the full path of `com.vidsave.host.json`.
+`scripts/install-native-host.ps1` registers these for dev; the NSIS installer (Milestone 6) will write them on install and remove them on uninstall.
 
 ## Keeping the Extension ID Fixed
 
