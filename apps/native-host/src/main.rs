@@ -9,18 +9,20 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vid_save_core::{
-    DownloadJob, DownloadRequest, JobStatus, OutputEvent, apply_progress_update,
-    build_download_args, downloads_dir, format_ytdlp_error, is_heartbeat_fresh, load_job,
-    load_settings, new_queued_job, now_millis, parse_already_downloaded_path, parse_output_line,
-    resolve_ffmpeg_path, resolve_ytdlp_path, save_job, update_stall_state,
+    BrowserCookie, DownloadJob, DownloadRequest, JobStatus, OutputEvent, TempCookieFile,
+    apply_progress_update, build_download_args_with_cookies, downloads_dir,
+    filter_cookies_for_url, format_ytdlp_error_with_cookies, is_heartbeat_fresh, job_cookies_path,
+    load_job, load_settings, new_queued_job, now_millis, parse_already_downloaded_path,
+    parse_output_line, resolve_ffmpeg_path, resolve_ytdlp_path, save_job, update_stall_state,
     validate_download_dir, validate_download_request, write_extension_last_seen,
+    write_job_cookies_for_url, write_session_cookies_merged,
 };
 
 const HOST_NAME: &str = "com.vidsave.host";
 const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Guard limit for incoming extension -> host messages (requests are tiny).
-const MAX_INCOMING_MESSAGE_BYTES: usize = 64 * 1024;
+/// Guard limit for incoming extension -> host messages (allows per-site cookie jars).
+const MAX_INCOMING_MESSAGE_BYTES: usize = 512 * 1024;
 
 /// Chrome's strict maximum size for host -> extension messages (1 MB).
 const MAX_OUTGOING_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -34,13 +36,15 @@ const PROGRESS_WRITE_INTERVAL: Duration = Duration::from_millis(500);
 /// Wake interval inside worker loop so 10s stall detection fires even if yt-dlp goes silent.
 const WORKER_TICK_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct IncomingMessage {
     id: String,
     #[serde(rename = "type")]
     msg_type: String,
     #[serde(default)]
     url: Option<String>,
+    #[serde(default)]
+    cookies: Option<Vec<BrowserCookie>>,
     #[serde(flatten)]
     extra: Value,
 }
@@ -264,7 +268,12 @@ fn maybe_launch_desktop_app() {
     }
 }
 
-fn handle_download_message(id: String, url: Option<String>, extra: Value) -> OutgoingMessage {
+fn handle_download_message(
+    id: String,
+    url: Option<String>,
+    cookies: Option<Vec<BrowserCookie>>,
+    extra: Value,
+) -> OutgoingMessage {
     let mut obj = match extra {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
@@ -284,11 +293,32 @@ fn handle_download_message(id: String, url: Option<String>, extra: Value) -> Out
     };
 
     let job = new_queued_job(validated);
+
+    // Only write temporary cookies when the user enabled the setting; never persist inside job JSON.
+    let job_cookie_path = if load_settings().use_browser_cookies
+        && let Some(raw_cookies) = cookies.as_deref()
+        && !raw_cookies.is_empty()
+    {
+        let _ = write_session_cookies_merged(raw_cookies, &job.url);
+        match write_job_cookies_for_url(&job.id, raw_cookies, &job.url) {
+            Ok(path) => path,
+            Err(err) => return OutgoingMessage::error(id, err),
+        }
+    } else {
+        None
+    };
+
     if let Err(err) = save_job(&job) {
+        if let Some(ref cp) = job_cookie_path {
+            let _ = fs::remove_file(cp);
+        }
         return OutgoingMessage::error(id, format!("Failed to save download job: {err}"));
     }
 
     if let Err(err) = spawn_detached_worker(&job.id) {
+        if let Some(ref cp) = job_cookie_path {
+            let _ = fs::remove_file(cp);
+        }
         let mut failed_job = job;
         failed_job.status = JobStatus::Failed;
         failed_job.error = Some(err.clone());
@@ -308,9 +338,24 @@ fn handle_download_message(id: String, url: Option<String>, extra: Value) -> Out
     )
 }
 
+fn fetch_video_info_live(url: &str, cookies: Option<&[BrowserCookie]>) -> Result<vid_save_core::VideoInfo, String> {
+    if load_settings().use_browser_cookies
+        && let Some(raw_cookies) = cookies
+        && !raw_cookies.is_empty()
+    {
+        let filtered = filter_cookies_for_url(raw_cookies, url);
+        if !filtered.is_empty() {
+            let _ = write_session_cookies_merged(&filtered, url);
+            let temp = TempCookieFile::create_fetch_file(&filtered)?;
+            return vid_save_core::fetch_video_info_with_cookies(url, Some(temp.path()));
+        }
+    }
+    vid_save_core::fetch_video_info_sync(url)
+}
+
 fn handle_raw_request<F>(raw: &[u8], fetcher: F) -> OutgoingMessage
 where
-    F: FnOnce(&str) -> Result<vid_save_core::VideoInfo, String>,
+    F: FnOnce(&str, Option<&[BrowserCookie]>) -> Result<vid_save_core::VideoInfo, String>,
 {
     handle_raw_request_with_launcher(raw, fetcher, launch_desktop_app)
 }
@@ -321,7 +366,7 @@ fn handle_raw_request_with_launcher<F, L>(
     launcher: L,
 ) -> OutgoingMessage
 where
-    F: FnOnce(&str) -> Result<vid_save_core::VideoInfo, String>,
+    F: FnOnce(&str, Option<&[BrowserCookie]>) -> Result<vid_save_core::VideoInfo, String>,
     L: FnOnce() -> Result<(), String>,
 {
     let req: IncomingMessage = match serde_json::from_slice(raw) {
@@ -341,6 +386,7 @@ where
             json!({
                 "host": HOST_NAME,
                 "version": HOST_VERSION,
+                "use_browser_cookies": load_settings().use_browser_cookies,
             }),
         ),
         "get_video_info" => {
@@ -350,7 +396,7 @@ where
                     "Missing required 'url' field for get_video_info.",
                 );
             };
-            match fetcher(url) {
+            match fetcher(url, req.cookies.as_deref()) {
                 Ok(info) => match serde_json::to_value(info) {
                     Ok(value) => OutgoingMessage::success(req.id, value),
                     Err(e) => OutgoingMessage::error(
@@ -361,7 +407,7 @@ where
                 Err(err) => OutgoingMessage::error(req.id, err),
             }
         }
-        "download" => handle_download_message(req.id, req.url, req.extra),
+        "download" => handle_download_message(req.id, req.url, req.cookies, req.extra),
         "open_app" => match launcher() {
             Ok(()) => OutgoingMessage::success(req.id, json!({ "launched": true })),
             Err(err) => OutgoingMessage::error(req.id, err),
@@ -400,6 +446,12 @@ enum WorkerEvent {
 }
 
 fn run_worker(job_id: &str) {
+    // Adopt any per-job temporary cookies file immediately so it is ALWAYS deleted on exit.
+    let job_cookie_guard = job_cookies_path(job_id)
+        .ok()
+        .filter(|p| p.is_file())
+        .map(TempCookieFile::adopt);
+
     let mut job = match load_job(job_id) {
         Ok(j) => j,
         Err(e) => {
@@ -439,6 +491,13 @@ fn run_worker(job_id: &str) {
     };
 
     let settings = load_settings();
+    let active_cookie_path = if settings.use_browser_cookies {
+        job_cookie_guard.as_ref().map(TempCookieFile::path)
+    } else {
+        None
+    };
+    let used_cookies = active_cookie_path.is_some();
+
     let output_dir = match validate_download_dir(&settings.download_dir) {
         Ok(dir) => PathBuf::from(dir),
         Err(_) => match downloads_dir() {
@@ -459,7 +518,7 @@ fn run_worker(job_id: &str) {
         return;
     }
 
-    let args = build_download_args(&job, &ffmpeg_dir, &output_dir);
+    let args = build_download_args_with_cookies(&job, &ffmpeg_dir, &output_dir, active_cookie_path);
     let mut cmd = Command::new(&ytdlp_path);
     cmd.args(&args)
         .stdin(Stdio::null())
@@ -652,7 +711,12 @@ fn run_worker(job_id: &str) {
         let _ = persist_if_current(&mut job, my_epoch);
     } else {
         let stderr_text = stderr_lines.join("\n");
-        let err_msg = format_ytdlp_error(&stderr_text, exit_status.code());
+        let err_msg = format_ytdlp_error_with_cookies(
+            &stderr_text,
+            exit_status.code(),
+            &job.url,
+            used_cookies,
+        );
         mark_job_failed_if_current(&mut job, my_epoch, err_msg);
     }
 }
@@ -686,7 +750,7 @@ fn main() {
         // Best-effort timestamp so the desktop app knows the extension has connected.
         let _ = write_extension_last_seen();
 
-        let response = handle_raw_request(&payload, vid_save_core::fetch_video_info_sync);
+        let response = handle_raw_request(&payload, fetch_video_info_live);
         if let Err(e) = write_response(&mut writer, response) {
             eprintln!("[vid-save-host] protocol write error: {e}");
             break;
@@ -773,24 +837,25 @@ mod tests {
     #[test]
     fn ping_returns_host_name_and_version() {
         let raw = br#"{"id":"p1","type":"ping"}"#;
-        let resp = handle_raw_request(raw, |_| unreachable!("fetcher must not run for ping"));
+        let resp = handle_raw_request(raw, |_, _| unreachable!("fetcher must not run for ping"));
         assert_eq!(resp.id, "p1");
         assert!(resp.ok);
         let result = resp.result.unwrap();
         assert_eq!(result["host"], HOST_NAME);
         assert_eq!(result["version"], HOST_VERSION);
+        assert!(result["use_browser_cookies"].is_boolean());
     }
 
     #[test]
     fn unknown_type_and_malformed_json_return_errors() {
         let unknown = br#"{"id":"u1","type":"explode"}"#;
-        let resp = handle_raw_request(unknown, |_| unreachable!());
+        let resp = handle_raw_request(unknown, |_, _| unreachable!());
         assert_eq!(resp.id, "u1");
         assert!(!resp.ok);
         assert!(resp.error.unwrap().contains("Unknown message type"));
 
         let bad = br#"{"id":"m1","type":"#;
-        let resp = handle_raw_request(bad, |_| unreachable!());
+        let resp = handle_raw_request(bad, |_, _| unreachable!());
         assert!(!resp.ok);
         assert!(resp.error.unwrap().contains("Malformed request JSON"));
     }
@@ -798,14 +863,15 @@ mod tests {
     #[test]
     fn get_video_info_handles_missing_url_and_mocked_success() {
         let missing = br#"{"id":"g1","type":"get_video_info"}"#;
-        let resp = handle_raw_request(missing, |_| unreachable!());
+        let resp = handle_raw_request(missing, |_, _| unreachable!());
         assert_eq!(resp.id, "g1");
         assert!(!resp.ok);
         assert!(resp.error.unwrap().contains("Missing required 'url'"));
 
-        let valid = br#"{"id":"g2","type":"get_video_info","url":"https://example.com/v"}"#;
-        let resp = handle_raw_request(valid, |url| {
+        let valid = br#"{"id":"g2","type":"get_video_info","url":"https://example.com/v","cookies":[{"domain":".example.com","name":"sid","value":"secret"}]}"#;
+        let resp = handle_raw_request(valid, |url, cookies| {
             assert_eq!(url, "https://example.com/v");
+            assert_eq!(cookies.map(|c| c.len()), Some(1));
             Ok(vid_save_core::VideoInfo {
                 id: "v1".to_string(),
                 title: "Test".to_string(),
@@ -826,13 +892,13 @@ mod tests {
     #[test]
     fn download_message_rejects_invalid_payloads() {
         let bad_fmt = br#"{"id":"d1","type":"download","url":"https://example.com/v","mode":"video","format_id":"22;calc"}"#;
-        let resp = handle_raw_request(bad_fmt, |_| unreachable!());
+        let resp = handle_raw_request(bad_fmt, |_, _| unreachable!());
         assert_eq!(resp.id, "d1");
         assert!(!resp.ok);
         assert!(resp.error.unwrap().contains("Invalid format_id"));
 
         let bad_mode = br#"{"id":"d2","type":"download","url":"https://example.com/v","mode":"other","format_id":"22"}"#;
-        let resp = handle_raw_request(bad_mode, |_| unreachable!());
+        let resp = handle_raw_request(bad_mode, |_, _| unreachable!());
         assert_eq!(resp.id, "d2");
         assert!(!resp.ok);
         assert!(resp.error.unwrap().contains("Invalid download mode"));
@@ -855,7 +921,7 @@ mod tests {
         let raw = br#"{"id":"o1","type":"open_app"}"#;
         let ok = handle_raw_request_with_launcher(
             raw,
-            |_| unreachable!("fetcher must not run for open_app"),
+            |_, _| unreachable!("fetcher must not run for open_app"),
             || Ok(()),
         );
         assert_eq!(ok.id, "o1");
@@ -864,7 +930,7 @@ mod tests {
 
         let err = handle_raw_request_with_launcher(
             raw,
-            |_| unreachable!(),
+            |_, _| unreachable!(),
             || Err("app missing".to_string()),
         );
         assert_eq!(err.id, "o1");

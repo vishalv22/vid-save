@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   HOST_NOT_INSTALLED_MSG,
+  YOUTUBE_COOKIES_BLOCKED_MSG,
   buildDownloadJob,
   buildDownloadLabel,
   classifyPageUrl,
+  extractNetscapeCookies,
   formatBytes,
   formatDuration,
   formatSize,
+  getCookieDomainsForUrl,
   getDefaultOptionIndex,
   getNextModeForKey,
   getOptionDisplayParts,
@@ -165,6 +168,69 @@ test("mapFetchError maps every required failure category to friendly text", () =
     message: "Something went wrong while fetching this video. Try again.",
     isNoVideo: false,
   });
+
+  // Exact YouTube still-blocked message passed through
+  assert.deepEqual(mapFetchError(YOUTUBE_COOKIES_BLOCKED_MSG), {
+    message: YOUTUBE_COOKIES_BLOCKED_MSG,
+    isNoVideo: false,
+  });
+});
+
+test("getCookieDomainsForUrl scopes cookies to supported sites only", () => {
+  assert.deepEqual(getCookieDomainsForUrl("https://www.youtube.com/watch?v=abc"), [
+    "youtube.com",
+    "google.com",
+  ]);
+  assert.deepEqual(getCookieDomainsForUrl("https://youtu.be/abc"), [
+    "youtube.com",
+    "google.com",
+  ]);
+  assert.deepEqual(getCookieDomainsForUrl("https://www.instagram.com/reel/abc/"), [
+    "instagram.com",
+  ]);
+  assert.deepEqual(getCookieDomainsForUrl("https://www.facebook.com/watch/?v=1"), [
+    "facebook.com",
+    "fb.watch",
+  ]);
+  assert.deepEqual(getCookieDomainsForUrl("https://example.com/video"), []);
+});
+
+test("extractNetscapeCookies strips extra fields and deduplicates", () => {
+  const out = extractNetscapeCookies([
+    {
+      domain: ".youtube.com",
+      hostOnly: false,
+      path: "/",
+      secure: true,
+      expirationDate: 1900000000,
+      name: "SID",
+      value: "v1",
+      sameSite: "no_restriction",
+      storeId: "0",
+    },
+    {
+      domain: ".youtube.com",
+      hostOnly: false,
+      path: "/",
+      secure: true,
+      expirationDate: 1900000001,
+      name: "SID",
+      value: "v2",
+    },
+    { domain: "", name: "skip", value: "x" },
+  ]);
+  assert.equal(out.length, 1);
+  assert.deepEqual(out[0], {
+    domain: ".youtube.com",
+    host_only: false,
+    path: "/",
+    secure: true,
+    expiration_date: 1900000001,
+    name: "SID",
+    value: "v2",
+  });
+  assert.equal("sameSite" in out[0], false);
+  assert.equal("storeId" in out[0], false);
 });
 
 test("formatBytes handles B, KB, MB (1 decimal), and GB above 1024 MB", () => {

@@ -4,6 +4,9 @@
 export const HOST_NOT_INSTALLED_MSG =
   "vid-save app is not installed yet. Run the installer, then try again.";
 
+export const YOUTUBE_COOKIES_BLOCKED_MSG =
+  "YouTube still blocked this. Make sure you are signed in to YouTube in your browser, then try again.";
+
 const UNSUPPORTED_HOSTS = new Set([
   "chromewebstore.google.com",
   "microsoftedge.microsoft.com",
@@ -230,6 +233,71 @@ export function isSupportedPageUrl(rawUrl) {
 }
 
 /**
+ * Returns the cookie domains to read for a supported site URL.
+ * Returns [] for unsupported/arbitrary sites so cookies are never over-collected.
+ */
+export function getCookieDomainsForUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return [];
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return [];
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return [];
+  const host = parsed.hostname.toLowerCase();
+
+  if (matchesHost(host, "youtube.com") || host === "youtu.be") {
+    return ["youtube.com", "google.com"];
+  }
+  if (matchesHost(host, "instagram.com")) return ["instagram.com"];
+  if (matchesHost(host, "facebook.com") || host === "fb.watch") {
+    return ["facebook.com", "fb.watch"];
+  }
+  if (matchesHost(host, "x.com") || matchesHost(host, "twitter.com")) {
+    return ["x.com", "twitter.com"];
+  }
+  if (matchesHost(host, "tiktok.com")) return ["tiktok.com"];
+  if (matchesHost(host, "twitch.tv")) return ["twitch.tv"];
+  if (matchesHost(host, "vimeo.com")) return ["vimeo.com"];
+  if (matchesHost(host, "reddit.com")) return ["reddit.com"];
+  if (matchesHost(host, "dailymotion.com") || host === "dai.ly") {
+    return ["dailymotion.com", "dai.ly"];
+  }
+  return [];
+}
+
+/**
+ * Strips extra fields from chrome.cookies.getAll() results and deduplicates by domain|path|name.
+ */
+export function extractNetscapeCookies(chromeCookies) {
+  if (!Array.isArray(chromeCookies)) return [];
+  const byKey = new Map();
+  for (const c of chromeCookies) {
+    if (!c || typeof c !== "object") continue;
+    const domain = typeof c.domain === "string" ? c.domain : "";
+    const name = typeof c.name === "string" ? c.name : "";
+    const value = typeof c.value === "string" ? c.value : "";
+    const path = typeof c.path === "string" && c.path ? c.path : "/";
+    if (!domain || !name) continue;
+    const key = `${domain.toLowerCase()}|${path}|${name}`;
+    byKey.set(key, {
+      domain,
+      host_only: Boolean(c.hostOnly),
+      path,
+      secure: Boolean(c.secure),
+      expiration_date:
+        typeof c.expirationDate === "number" && Number.isFinite(c.expirationDate)
+          ? c.expirationDate
+          : null,
+      name,
+      value,
+    });
+  }
+  return Array.from(byKey.values());
+}
+
+/**
  * Maps any raw native-host / yt-dlp error into a human-friendly popup error.
  * Raw yt-dlp output must never be shown directly in the popup.
  * Returns `{ message, isNoVideo }`.
@@ -239,6 +307,11 @@ export function mapFetchError(rawError) {
     rawError instanceof Error ? rawError.message : String(rawError ?? "")
   ).trim();
   const lower = raw.toLowerCase();
+
+  // Exact message passed through when YouTube still blocks a cookied request
+  if (lower.includes("youtube still blocked this")) {
+    return { message: YOUTUBE_COOKIES_BLOCKED_MSG, isNoVideo: false };
+  }
 
   // Host missing / forbidden
   if (

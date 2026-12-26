@@ -15,12 +15,13 @@ use tauri_plugin_opener::OpenerExt;
 use vid_save_core::{
     DownloadJob, DownloadRequest, ExtensionConnectionStatus, JobStatus, Settings, YtDlpInfo,
     YtDlpUpdateResult, allowed_download_dirs, can_cancel, can_delete_file, can_pause, can_remove,
-    can_resume, delete_file_inside_allowed_dirs, delete_job, detect_terminal_transitions,
-    downloads_dir, heartbeat_path, inspect_native_host_ytdlp, kill_process_tree, load_job,
-    load_settings, native_host_ytdlp_path, new_queued_job, now_millis, read_extension_last_seen,
-    recover_stale_jobs, remove_heartbeat_at, resolve_host_exe_path, save_job, save_settings,
-    seed_status_tracker, settings_path, update_ytdlp_binary, validate_download_dir,
-    validate_download_request, write_app_path, write_heartbeat,
+    can_resume, clear_cookie_cache, clear_session_cookies, delete_file_inside_allowed_dirs,
+    delete_job, detect_terminal_transitions, downloads_dir, heartbeat_path,
+    inspect_native_host_ytdlp, kill_process_tree, load_job, load_settings, native_host_ytdlp_path,
+    new_queued_job, now_millis, read_extension_last_seen, recover_stale_jobs, remove_heartbeat_at,
+    resolve_host_exe_path, save_job, save_settings, seed_status_tracker, settings_path,
+    update_ytdlp_binary, validate_download_dir, validate_download_request, write_app_path,
+    write_heartbeat, write_job_cookies_from_session,
 };
 
 const PINNED_EXTENSION_ID: &str = "nclphdaahecnbcgggmloenilacidajbg";
@@ -142,6 +143,7 @@ fn cleanup_heartbeat() {
     if let Ok(path) = heartbeat_path() {
         remove_heartbeat_at(&path);
     }
+    clear_session_cookies();
 }
 
 #[tauri::command]
@@ -165,7 +167,11 @@ fn get_settings() -> Settings {
 
 #[tauri::command]
 fn update_settings(settings: Settings) -> Result<Settings, String> {
-    save_settings(&settings)
+    let saved = save_settings(&settings)?;
+    if !saved.use_browser_cookies {
+        clear_cookie_cache();
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -217,9 +223,25 @@ fn spawn_host_worker(job_id: &str) -> Result<(), String> {
 fn start_download(request: DownloadRequest) -> Result<DownloadJob, String> {
     let validated = validate_download_request(&request)?;
     let mut job = new_queued_job(validated);
-    save_job(&job).map_err(|e| format!("Failed to save download job: {e}"))?;
+
+    // Prepare per-job cookies from the extension session file before queueing if enabled.
+    let job_cookie_path = if load_settings().use_browser_cookies {
+        Some(write_job_cookies_from_session(&job.id, &job.url)?)
+    } else {
+        None
+    };
+
+    if let Err(e) = save_job(&job) {
+        if let Some(ref cp) = job_cookie_path {
+            let _ = fs::remove_file(cp);
+        }
+        return Err(format!("Failed to save download job: {e}"));
+    }
 
     if let Err(err) = spawn_host_worker(&job.id) {
+        if let Some(ref cp) = job_cookie_path {
+            let _ = fs::remove_file(cp);
+        }
         job.status = JobStatus::Failed;
         job.error = Some(err.clone());
         job.updated_at = now_millis();

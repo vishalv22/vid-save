@@ -1,6 +1,6 @@
 [package]
 name = "vid-save-core"
-version = "1.0.0"
+version = "1.0.1"
 description = "Shared metadata engine and contract types for vid-save"
 edition = "2024"
 

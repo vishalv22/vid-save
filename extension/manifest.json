@@ -1,11 +1,28 @@
 {
   "manifest_version": 3,
   "name": "vid-save",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Send videos from supported social platforms to the vid-save Windows desktop app.",
   "permissions": [
     "activeTab",
-    "nativeMessaging"
+    "nativeMessaging",
+    "cookies"
+  ],
+  "host_permissions": [
+    "*://*.youtube.com/*",
+    "*://youtu.be/*",
+    "*://*.google.com/*",
+    "*://*.instagram.com/*",
+    "*://*.facebook.com/*",
+    "*://fb.watch/*",
+    "*://*.x.com/*",
+    "*://*.twitter.com/*",
+    "*://*.tiktok.com/*",
+    "*://*.twitch.tv/*",
+    "*://*.vimeo.com/*",
+    "*://*.reddit.com/*",
+    "*://*.dailymotion.com/*",
+    "*://dai.ly/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' https: data:;"

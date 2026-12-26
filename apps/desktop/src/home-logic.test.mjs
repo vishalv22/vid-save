@@ -126,6 +126,18 @@ test("mapHomeFetchError hides raw yt-dlp text", () => {
     mapHomeFetchError("Traceback weird internal error xyz"),
     "Something went wrong while fetching this video. Try again."
   );
+  assert.equal(
+    mapHomeFetchError(
+      "YouTube still blocked this. Make sure you are signed in to YouTube in your browser, then try again."
+    ),
+    "YouTube still blocked this. Make sure you are signed in to YouTube in your browser, then try again."
+  );
+  assert.equal(
+    mapHomeFetchError(
+      "No browser login cookies are available for this site yet. Open the video in your browser and click the vid-save extension once, then try again."
+    ),
+    "No browser login cookies are available for this site yet. Open the video in your browser and click the vid-save extension once, then try again."
+  );
 });
 
 test("buildHomeDownloadPayload validates fields and never includes paths", () => {

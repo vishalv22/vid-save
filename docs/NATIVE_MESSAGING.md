@@ -23,7 +23,7 @@ Standard Chrome Native Messaging over `stdin` / `stdout`:
 
 - Each message is framed as a **4-byte unsigned little-endian length prefix** followed by that many **UTF-8 JSON bytes**.
 - Only protocol frames are written to `stdout`. Diagnostics go to `stderr`.
-- Incoming request limit: **64 KB**.
+- Incoming request limit: **512 KB** (supports per-site cookie jars when browser login is enabled).
 - Outgoing response limit: **1 MB** (matching Chrome's host-to-extension limit). If a response exceeds 1 MB, the host substitutes an `ok: false` error frame with the same `id`.
 - Loop runs until `stdin` closes cleanly.
 
@@ -58,10 +58,11 @@ Standard Chrome Native Messaging over `stdin` / `stdout`:
 
 ### Response Schema (host → extension)
 
-- `ping`: `{ "id": "req-1", "ok": true, "result": { "host": "com.vidsave.host", "version": "1.0.0" } }`
+- `ping`: `{ "id": "req-1", "ok": true, "result": { "host": "com.vidsave.host", "version": "1.0.1", "use_browser_cookies": false } }`
 - `open_app`: `{ "id": "req-open", "ok": true, "result": { "launched": true } }` (launches the desktop app using `app-path.txt` / fallback paths; single-instance focuses it if already running)
 - `get_video_info`: `{ "id": "req-2", "ok": true, "result": <VideoInfo from METADATA_CONTRACT.md> }`
 - `download`: `{ "id": "req-3", "ok": true, "result": { "job_id": "...", "status": "queued" } }`
+- Optional `cookies` array on `get_video_info` / `download`: sent ONLY when `ping` reports `use_browser_cookies: true` and scoped strictly to that site's domains. Written to restricted-permission temporary Netscape files under `%LOCALAPPDATA%\vid-save\cache\cookies\` (`fetch-*.txt` / `job-*.txt` deleted automatically when done/failed; `session.txt` reused by Home paste-link during the current session and wiped on app exit or when the toggle is turned OFF). Never logged or saved in settings or job JSON.
 - Error: `{ "id": "...", "ok": false, "error": "Human-readable error message" }`
 
 ## Download Job Flow (Milestone 4B)

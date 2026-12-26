@@ -863,6 +863,15 @@ pub fn build_download_args(
     ffmpeg_dir: &Path,
     output_dir: &Path,
 ) -> Vec<String> {
+    build_download_args_with_cookies(job, ffmpeg_dir, output_dir, None)
+}
+
+pub fn build_download_args_with_cookies(
+    job: &DownloadJob,
+    ffmpeg_dir: &Path,
+    output_dir: &Path,
+    cookies_path: Option<&Path>,
+) -> Vec<String> {
     let output_template = output_dir
         .join("%(title).180B [%(id)s].%(ext)s")
         .to_string_lossy()
@@ -891,6 +900,11 @@ pub fn build_download_args(
         "--print".to_string(),
         print_template,
     ];
+
+    if let Some(cp) = cookies_path {
+        args.push("--cookies".to_string());
+        args.push(cp.to_string_lossy().into_owned());
+    }
 
     match (job.mode, job.audio_format_id.as_deref()) {
         (DownloadMode::Video, Some(audio_id)) => {

@@ -82,6 +82,7 @@ interface Settings {
   minimize_to_tray: boolean;
   extension_guide_dismissed: boolean;
   auto_check_updates: boolean;
+  use_browser_cookies: boolean;
 }
 
 interface YtDlpInfo {
@@ -399,6 +400,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const notificationsToggle = document.getElementById("notifications-toggle") as HTMLInputElement;
   const notificationStatus = document.getElementById("notification-status") as HTMLParagraphElement;
   const trayToggle = document.getElementById("tray-toggle") as HTMLInputElement;
+  const cookiesToggle = document.getElementById("cookies-toggle") as HTMLInputElement;
   const settingsFeedback = document.getElementById("settings-feedback") as HTMLParagraphElement;
   const settingsError = document.getElementById("settings-error") as HTMLParagraphElement;
   const settingsExtSection = document.getElementById("settings-extension-section") as HTMLElement;
@@ -443,6 +445,7 @@ window.addEventListener("DOMContentLoaded", () => {
     minimize_to_tray: true,
     extension_guide_dismissed: false,
     auto_check_updates: true,
+    use_browser_cookies: false,
   };
 
   // Home state
@@ -982,6 +985,7 @@ window.addEventListener("DOMContentLoaded", () => {
     downloadDirInput.value = settings.download_dir;
     notificationsToggle.checked = settings.notifications_enabled;
     trayToggle.checked = settings.minimize_to_tray;
+    cookiesToggle.checked = settings.use_browser_cookies;
     autoUpdateToggle.checked = settings.auto_check_updates;
   }
 
@@ -1275,6 +1279,13 @@ window.addEventListener("DOMContentLoaded", () => {
     void persistSettings({
       ...currentSettings,
       minimize_to_tray: trayToggle.checked,
+    });
+  });
+
+  cookiesToggle.addEventListener("change", () => {
+    void persistSettings({
+      ...currentSettings,
+      use_browser_cookies: cookiesToggle.checked,
     });
   });
 

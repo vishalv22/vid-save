@@ -32,6 +32,8 @@ pub struct Settings {
     pub extension_guide_dismissed: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub use_browser_cookies: bool,
 }
 
 impl Settings {
@@ -42,6 +44,7 @@ impl Settings {
             minimize_to_tray: true,
             extension_guide_dismissed: false,
             auto_check_updates: true,
+            use_browser_cookies: false,
         }
     }
 }
@@ -192,6 +195,7 @@ pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<Settings, St
         minimize_to_tray: settings.minimize_to_tray,
         extension_guide_dismissed: settings.extension_guide_dismissed,
         auto_check_updates: settings.auto_check_updates,
+        use_browser_cookies: settings.use_browser_cookies,
     };
 
     if let Some(parent) = path.parent() {
@@ -393,6 +397,7 @@ mod tests {
         assert!(s1.notifications_enabled);
         assert!(s1.minimize_to_tray);
         assert!(s1.auto_check_updates);
+        assert!(!s1.use_browser_cookies);
 
         // Corrupt JSON -> defaults
         fs::write(&path, "{ broken json").unwrap();
@@ -428,6 +433,7 @@ mod tests {
                 minimize_to_tray: false,
                 extension_guide_dismissed: true,
                 auto_check_updates: false,
+                use_browser_cookies: true,
             },
         )
         .expect("save should succeed");

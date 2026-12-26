@@ -1,17 +1,28 @@
+pub mod cookies;
 pub mod jobs;
 pub mod settings;
 pub mod ytdlp_update;
 
+pub use cookies::{
+    BrowserCookie, NO_BROWSER_COOKIES_MSG, TempCookieFile, YOUTUBE_COOKIES_BLOCKED_MSG,
+    clear_cookie_cache, clear_session_cookies, cookie_domains_for_url, cookies_cache_dir,
+    create_fetch_cookie_file_from_session, filter_cookies_for_url, format_netscape_cookies,
+    is_youtube_signin_or_bot_error, is_youtube_url, job_cookies_path, merge_cookies,
+    parse_netscape_cookies, read_session_cookies_for_url, read_session_cookies_for_url_from,
+    restrict_file_permissions, session_cookies_path, write_job_cookies_for_url,
+    write_job_cookies_from_session, write_netscape_cookies_file, write_session_cookies_merged,
+    write_session_cookies_merged_to,
+};
 pub use jobs::{
     DEAD_WORKER_STALE_MS, DownloadJob, DownloadMode, DownloadRequest, JobNotificationEvent,
     JobStatus, OutputEvent, ProgressUpdate, STALL_THRESHOLD_MS, UNEXPECTED_STOP_ERROR,
     ValidatedDownloadRequest, app_data_dir, apply_progress_update, build_download_args,
-    can_cancel, can_delete_file, can_pause, can_remove, can_resume,
-    delete_file_inside_allowed_dirs, delete_file_inside_dir, delete_job, delete_job_in_dir,
-    detect_terminal_transitions, downloads_dir, generate_job_id, heartbeat_path,
-    is_heartbeat_fresh, is_heartbeat_fresh_at, is_pid_alive, is_valid_format_id, is_valid_job_id,
-    jobs_dir, kill_process_tree, list_jobs, list_jobs_in_dir, load_job, load_job_in_dir,
-    new_queued_job, now_millis, parse_already_downloaded_path, parse_output_line,
+    build_download_args_with_cookies, can_cancel, can_delete_file, can_pause, can_remove,
+    can_resume, delete_file_inside_allowed_dirs, delete_file_inside_dir, delete_job,
+    delete_job_in_dir, detect_terminal_transitions, downloads_dir, generate_job_id,
+    heartbeat_path, is_heartbeat_fresh, is_heartbeat_fresh_at, is_pid_alive, is_valid_format_id,
+    is_valid_job_id, jobs_dir, kill_process_tree, list_jobs, list_jobs_in_dir, load_job,
+    load_job_in_dir, new_queued_job, now_millis, parse_already_downloaded_path, parse_output_line,
     recover_stale_jobs, recover_stale_jobs_in_dir, resolve_ffmpeg_path, resolve_host_exe_path,
     save_job, save_job_in_dir, seed_status_tracker, truncate_notification_text,
     update_stall_state, validate_download_request, write_heartbeat, write_heartbeat_to,
@@ -193,8 +204,21 @@ pub fn resolve_ytdlp_path() -> Result<PathBuf, String> {
 
 /// Runs yt-dlp with separate arguments (never via shell) and enforces a 60s timeout.
 pub fn run_ytdlp_json(ytdlp_path: &Path, url: &str) -> Result<String, String> {
+    run_ytdlp_json_with_cookies(ytdlp_path, url, None)
+}
+
+/// Runs yt-dlp with an optional temporary Netscape cookies file.
+pub fn run_ytdlp_json_with_cookies(
+    ytdlp_path: &Path,
+    url: &str,
+    cookies_path: Option<&Path>,
+) -> Result<String, String> {
     let mut cmd = Command::new(ytdlp_path);
-    cmd.args(["--dump-single-json", "--no-playlist", "--no-warnings", "--", url])
+    cmd.args(["--dump-single-json", "--no-playlist", "--no-warnings"]);
+    if let Some(cp) = cookies_path {
+        cmd.arg("--cookies").arg(cp);
+    }
+    cmd.args(["--", url])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -262,7 +286,12 @@ pub fn run_ytdlp_json(ytdlp_path: &Path, url: &str) -> Result<String, String> {
     let stderr = stderr_handle.join().unwrap_or_default();
 
     if !status.success() {
-        return Err(format_ytdlp_error(&stderr, status.code()));
+        return Err(format_ytdlp_error_with_cookies(
+            &stderr,
+            status.code(),
+            url,
+            cookies_path.is_some(),
+        ));
     }
 
     if stdout.trim().is_empty() {
@@ -274,10 +303,32 @@ pub fn run_ytdlp_json(ytdlp_path: &Path, url: &str) -> Result<String, String> {
 
 /// Fetches and normalizes metadata for a video URL using the local yt-dlp binary.
 pub fn fetch_video_info_sync(raw_url: &str) -> Result<VideoInfo, String> {
+    fetch_video_info_with_cookies(raw_url, None)
+}
+
+/// Fetches and normalizes metadata with an optional temporary Netscape cookies file.
+pub fn fetch_video_info_with_cookies(
+    raw_url: &str,
+    cookies_path: Option<&Path>,
+) -> Result<VideoInfo, String> {
     let url = validate_url(raw_url)?;
     let ytdlp_path = resolve_ytdlp_path()?;
-    let raw_json = run_ytdlp_json(&ytdlp_path, &url)?;
+    let raw_json = run_ytdlp_json_with_cookies(&ytdlp_path, &url, cookies_path)?;
     normalize_ytdlp_json(&raw_json)
+}
+
+/// Formats yt-dlp errors, returning the exact friendly YouTube message when YouTube
+/// still blocks a request even with browser cookies attached.
+pub fn format_ytdlp_error_with_cookies(
+    stderr: &str,
+    exit_code: Option<i32>,
+    url: &str,
+    used_cookies: bool,
+) -> String {
+    if used_cookies && is_youtube_url(url) && is_youtube_signin_or_bot_error(stderr) {
+        return YOUTUBE_COOKIES_BLOCKED_MSG.to_string();
+    }
+    format_ytdlp_error(stderr, exit_code)
 }
 
 
@@ -1112,6 +1163,28 @@ mod tests {
         let msg = format_ytdlp_error("  ERROR: [youtube] xyz: Video unavailable\n\n", Some(1));
         assert_eq!(msg, "[youtube] xyz: Video unavailable");
         assert_eq!(format_ytdlp_error("", Some(2)), "yt-dlp failed with exit code 2.");
+
+        // With cookies on YouTube sign-in/bot error -> exact friendly message
+        assert_eq!(
+            format_ytdlp_error_with_cookies(
+                "ERROR: [youtube] xyz: Sign in to confirm you're not a bot",
+                Some(1),
+                "https://www.youtube.com/watch?v=abc",
+                true,
+            ),
+            YOUTUBE_COOKIES_BLOCKED_MSG
+        );
+
+        // Without cookies -> unchanged raw formatted error (mapped by UI as before)
+        assert_eq!(
+            format_ytdlp_error_with_cookies(
+                "ERROR: [youtube] xyz: Sign in to confirm you're not a bot",
+                Some(1),
+                "https://www.youtube.com/watch?v=abc",
+                false,
+            ),
+            "[youtube] xyz: Sign in to confirm you're not a bot"
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 A Windows video downloader for common social platforms (YouTube, Instagram, Facebook) combining a lightweight Chromium extension with a native Windows desktop download manager.
 
-> **Version:** `1.0.0` (Milestone 7D — unified dark theme & final UI polish). See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/RELEASE.md](docs/RELEASE.md).
+> **Version:** `1.0.1` (optional one-time browser login cookies for downloads). See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Tech Stack
 
@@ -15,7 +15,7 @@ A Windows video downloader for common social platforms (YouTube, Instagram, Face
 
 ## Installing vid-save (End Users)
 
-1. Run `vid-save_1.0.0_x64-setup.exe`.
+1. Run `vid-save_1.0.1_x64-setup.exe`.
    - **Windows SmartScreen note:** The installer is not Authenticode code-signed yet, so Windows SmartScreen may warn on first run. Click **More info** → **Run anyway** to proceed.
 2. On first launch, **vid-save** shows the **Browser extension setup** guide (also available anytime under **Settings → Browser extension**):
    - Open `chrome://extensions`, `edge://extensions`, or `brave://extensions`.

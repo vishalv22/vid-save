@@ -106,6 +106,14 @@ export function mapHomeFetchError(rawError) {
     return "Please paste a video link first.";
   }
 
+  if (lower.includes("youtube still blocked this")) {
+    return "YouTube still blocked this. Make sure you are signed in to YouTube in your browser, then try again.";
+  }
+
+  if (lower.includes("no browser login cookies are available")) {
+    return "No browser login cookies are available for this site yet. Open the video in your browser and click the vid-save extension once, then try again.";
+  }
+
   if (
     lower.includes("invalid url") ||
     lower.includes("unsupported url scheme") ||

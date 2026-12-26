@@ -1,6 +1,11 @@
 // Native Messaging data provider for the vid-save extension popup.
 // Talks to the local Rust host binary registered under "com.vidsave.host".
 
+import {
+  extractNetscapeCookies,
+  getCookieDomainsForUrl,
+} from "./popup-logic.js";
+
 const NATIVE_HOST_NAME = "com.vidsave.host";
 const FETCH_TIMEOUT_MS = 70_000;
 const DOWNLOAD_TIMEOUT_MS = 15_000;
@@ -106,19 +111,67 @@ function sendNativeMessage(payload, timeoutMs) {
 }
 
 /**
+ * Asks the native host for its current settings state via `ping`.
+ * When `use_browser_cookies` is false (default), no cookies are ever read or sent.
+ */
+async function shouldAttachBrowserCookies() {
+  try {
+    const info = await sendNativeMessage({ type: "ping" }, 5_000);
+    return Boolean(info && info.use_browser_cookies === true);
+  } catch {
+    return false;
+  }
+}
+
+async function readSiteCookiesIfEnabled(url) {
+  if (!chrome.cookies || typeof chrome.cookies.getAll !== "function") {
+    return null;
+  }
+  const enabled = await shouldAttachBrowserCookies();
+  if (!enabled) {
+    return null;
+  }
+  const domains = getCookieDomainsForUrl(url);
+  if (domains.length === 0) {
+    return null;
+  }
+  const collected = [];
+  for (const domain of domains) {
+    try {
+      const items = await chrome.cookies.getAll({ domain });
+      if (Array.isArray(items)) {
+        collected.push(...items);
+      }
+    } catch {
+      // Skip domains without permission or unavailable stores.
+    }
+  }
+  const normalized = extractNetscapeCookies(collected);
+  return normalized.length > 0 ? normalized : null;
+}
+
+/**
  * Fetches normalized video metadata matching docs/METADATA_CONTRACT.md
  * via Chrome Native Messaging to com.vidsave.host.
  */
-export function fetchVideoInfo(url) {
-  return sendNativeMessage({ type: "get_video_info", url }, FETCH_TIMEOUT_MS);
+export async function fetchVideoInfo(url) {
+  const cookies = await readSiteCookiesIfEnabled(url);
+  const payload = cookies
+    ? { type: "get_video_info", url, cookies }
+    : { type: "get_video_info", url };
+  return sendNativeMessage(payload, FETCH_TIMEOUT_MS);
 }
 
 /**
  * Queues a real download job via Chrome Native Messaging to com.vidsave.host.
  * Resolves with `{ job_id, status: "queued" }` immediately once queued.
  */
-export function sendDownloadJob(job) {
-  return sendNativeMessage({ type: "download", ...job }, DOWNLOAD_TIMEOUT_MS);
+export async function sendDownloadJob(job) {
+  const cookies = await readSiteCookiesIfEnabled(job.url);
+  const payload = cookies
+    ? { type: "download", ...job, cookies }
+    : { type: "download", ...job };
+  return sendNativeMessage(payload, DOWNLOAD_TIMEOUT_MS);
 }
 
 /**
