@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -504,29 +505,108 @@ pub fn delete_job(id: &str) -> Result<(), String> {
     delete_job_in_dir(&jobs_dir()?, id)
 }
 
-/// Deletes `output_path` ONLY if it resolves strictly inside `allowed_dir`.
-pub fn delete_file_inside_dir(output_path: &str, allowed_dir: &Path) -> Result<(), String> {
+/// Deletes `output_path` ONLY if it resolves strictly inside `allowed_dirs`.
+pub fn delete_file_inside_allowed_dirs(
+    output_path: &str,
+    allowed_dirs: &[PathBuf],
+) -> Result<(), String> {
     let target = Path::new(output_path);
     if !target.exists() {
         return Ok(());
     }
-    let canonical_dir = fs::canonicalize(allowed_dir).map_err(|e| {
-        format!(
-            "Failed to resolve downloads directory ({}): {e}",
-            allowed_dir.display()
-        )
-    })?;
     let canonical_target = fs::canonicalize(target)
         .map_err(|e| format!("Failed to resolve output file ({}): {e}", target.display()))?;
 
-    if !canonical_target.starts_with(&canonical_dir) || canonical_target == canonical_dir {
-        return Err(
-            "Refusing to delete file outside the vid-save Downloads folder.".to_string(),
-        );
+    for allowed_dir in allowed_dirs {
+        let Ok(canonical_dir) = fs::canonicalize(allowed_dir) else {
+            continue;
+        };
+        if canonical_target.starts_with(&canonical_dir) && canonical_target != canonical_dir {
+            return fs::remove_file(&canonical_target).map_err(|e| {
+                format!(
+                    "Failed to delete file ({}): {e}",
+                    canonical_target.display()
+                )
+            });
+        }
     }
 
-    fs::remove_file(&canonical_target)
-        .map_err(|e| format!("Failed to delete file ({}): {e}", canonical_target.display()))
+    Err("Refusing to delete file outside the allowed vid-save download folders.".to_string())
+}
+
+/// Deletes `output_path` ONLY if it resolves strictly inside `allowed_dir`.
+pub fn delete_file_inside_dir(output_path: &str, allowed_dir: &Path) -> Result<(), String> {
+    delete_file_inside_allowed_dirs(output_path, &[allowed_dir.to_path_buf()])
+}
+
+/// Terminal transition emitted for desktop notifications.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobNotificationEvent {
+    pub job_id: String,
+    pub status: JobStatus,
+    pub title: String,
+    pub body: String,
+}
+
+/// Truncates a notification body cleanly on char boundaries.
+pub fn truncate_notification_text(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let prefix: String = trimmed.chars().take(keep).collect();
+    format!("{prefix}…")
+}
+
+/// Detects new transitions to `completed` or `failed` since the previous poll snapshot.
+/// - Call once at startup with `emit = false` (or `seed_status_tracker`) so pre-existing
+///   completed/failed jobs never trigger notifications.
+/// - Never emits twice for the same transition.
+/// - When `notifications_enabled` is `false`, still updates `tracker` so re-enabling
+///   later doesn't replay old notifications.
+pub fn detect_terminal_transitions(
+    tracker: &mut HashMap<String, JobStatus>,
+    jobs: &[DownloadJob],
+    notifications_enabled: bool,
+) -> Vec<JobNotificationEvent> {
+    let mut events = Vec::new();
+    let mut active_ids = std::collections::HashSet::with_capacity(jobs.len());
+
+    for job in jobs {
+        active_ids.insert(job.id.as_str());
+        let prev = tracker.insert(job.id.clone(), job.status);
+        if !notifications_enabled || prev == Some(job.status) {
+            continue;
+        }
+        match job.status {
+            JobStatus::Completed => {
+                events.push(JobNotificationEvent {
+                    job_id: job.id.clone(),
+                    status: JobStatus::Completed,
+                    title: "Download complete".to_string(),
+                    body: truncate_notification_text(&job.title, 100),
+                });
+            }
+            JobStatus::Failed => {
+                events.push(JobNotificationEvent {
+                    job_id: job.id.clone(),
+                    status: JobStatus::Failed,
+                    title: "Download failed".to_string(),
+                    body: truncate_notification_text(&job.title, 100),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    tracker.retain(|id, _| active_ids.contains(id.as_str()));
+    events
+}
+
+/// Seeds the notification status tracker on app startup without emitting any events.
+pub fn seed_status_tracker(jobs: &[DownloadJob]) -> HashMap<String, JobStatus> {
+    jobs.iter().map(|j| (j.id.clone(), j.status)).collect()
 }
 
 /// Lists all valid jobs in `dir`, newest first. Corrupt files are skipped.
@@ -1315,6 +1395,69 @@ mod tests {
                 r"C:\Users\me\Downloads\vid-save\clip [id].mp4".to_string()
             ))
         );
+    }
+
+    #[test]
+    fn delete_file_inside_allowed_dirs_supports_configured_and_default() {
+        let configured = temp_test_dir("configured");
+        let default_dir = temp_test_dir("default");
+        let outside = temp_test_dir("outside2");
+
+        let f_conf = configured.join("new.mp4");
+        let f_def = default_dir.join("old.mp4");
+        let f_out = outside.join("other.mp4");
+        fs::write(&f_conf, b"1").unwrap();
+        fs::write(&f_def, b"2").unwrap();
+        fs::write(&f_out, b"3").unwrap();
+
+        let allowed = vec![configured.clone(), default_dir.clone()];
+        delete_file_inside_allowed_dirs(&f_conf.to_string_lossy(), &allowed).unwrap();
+        assert!(!f_conf.exists());
+        delete_file_inside_allowed_dirs(&f_def.to_string_lossy(), &allowed).unwrap();
+        assert!(!f_def.exists());
+
+        assert!(delete_file_inside_allowed_dirs(&f_out.to_string_lossy(), &allowed).is_err());
+        assert!(f_out.exists());
+
+        let _ = fs::remove_dir_all(&configured);
+        let _ = fs::remove_dir_all(&default_dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn notification_transitions_skip_initial_dedupe_and_respect_toggle() {
+        let mut old_done = make_job(Some(100));
+        old_done.id = "old-done".to_string();
+        old_done.status = JobStatus::Completed;
+
+        let mut active = make_job(Some(100));
+        active.id = "active-1".to_string();
+        active.title = "A very long video title ".repeat(6);
+        active.status = JobStatus::Downloading;
+
+        // Seed at startup: pre-existing completed job must NOT notify.
+        let mut tracker = seed_status_tracker(&[old_done.clone(), active.clone()]);
+        assert!(detect_terminal_transitions(&mut tracker, &[old_done.clone(), active.clone()], true).is_empty());
+
+        // Active job finishes -> single completion notification.
+        active.status = JobStatus::Completed;
+        let events = detect_terminal_transitions(&mut tracker, &[old_done.clone(), active.clone()], true);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].title, "Download complete");
+        assert!(events[0].body.chars().count() <= 100);
+        assert!(events[0].body.ends_with('…'));
+
+        // Next poll with same state -> no duplicate notification.
+        assert!(detect_terminal_transitions(&mut tracker, &[old_done.clone(), active.clone()], true).is_empty());
+
+        // New job fails while notifications are disabled -> suppressed AND recorded.
+        let mut failing = make_job(Some(100));
+        failing.id = "fail-1".to_string();
+        failing.status = JobStatus::Failed;
+        assert!(detect_terminal_transitions(&mut tracker, &[old_done.clone(), active.clone(), failing.clone()], false).is_empty());
+
+        // Turning notifications back on later must NOT replay old failure.
+        assert!(detect_terminal_transitions(&mut tracker, &[old_done, active, failing], true).is_empty());
     }
 
     #[test]

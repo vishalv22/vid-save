@@ -1,33 +1,117 @@
 mod metadata;
 
+use serde::Serialize;
 use std::fs;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri_plugin_notification::{NotificationExt, PermissionState};
 use vid_save_core::{
-    DownloadJob, JobStatus, can_cancel, can_delete_file, can_pause, can_remove, can_resume,
-    delete_file_inside_dir, delete_job, downloads_dir, kill_process_tree, load_job, now_millis,
-    recover_stale_jobs, resolve_host_exe_path, save_job, write_heartbeat,
+    DownloadJob, JobStatus, Settings, allowed_download_dirs, can_cancel, can_delete_file,
+    can_pause, can_remove, can_resume, delete_file_inside_allowed_dirs, delete_job,
+    detect_terminal_transitions, downloads_dir, heartbeat_path, kill_process_tree, load_job,
+    load_settings, now_millis, recover_stale_jobs, remove_heartbeat_at, resolve_host_exe_path,
+    save_job, save_settings, seed_status_tracker, validate_download_dir, write_heartbeat,
 };
+
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static STOP_MONITOR: AtomicBool = AtomicBool::new(false);
+
+const THIRD_PARTY_SUMMARY: &str =
+    "Uses yt-dlp (Unlicense) and FFmpeg (GPLv3+, FFmpeg-Builds/FFmpeg-Builds).";
+
+#[derive(Debug, Serialize)]
+struct AppInfo {
+    name: String,
+    version: String,
+    default_download_dir: String,
+    third_party_summary: String,
+}
+
+fn show_and_focus_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn resolve_open_dir() -> Result<PathBuf, String> {
+    let settings = load_settings();
+    match validate_download_dir(&settings.download_dir) {
+        Ok(valid) => Ok(PathBuf::from(valid)),
+        Err(_) => downloads_dir(),
+    }
+}
+
+fn open_configured_downloads_folder() -> Result<(), String> {
+    let dir = resolve_open_dir()?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create downloads folder ({}): {e}", dir.display()))?;
+    Command::new("explorer.exe")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open Explorer ({}): {e}", dir.display()))?;
+    Ok(())
+}
+
+fn cleanup_heartbeat() {
+    if let Ok(path) = heartbeat_path() {
+        remove_heartbeat_at(&path);
+    }
+}
+
+#[tauri::command]
+fn get_app_info(app: AppHandle) -> AppInfo {
+    let pkg = app.package_info();
+    let default_dir = downloads_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    AppInfo {
+        name: pkg.name.clone(),
+        version: pkg.version.to_string(),
+        default_download_dir: default_dir,
+        third_party_summary: THIRD_PARTY_SUMMARY.to_string(),
+    }
+}
+
+#[tauri::command]
+fn get_settings() -> Settings {
+    load_settings()
+}
+
+#[tauri::command]
+fn update_settings(settings: Settings) -> Result<Settings, String> {
+    save_settings(&settings)
+}
+
+#[tauri::command]
+fn get_notification_permission(app: AppHandle) -> String {
+    match app.notification().permission_state() {
+        Ok(PermissionState::Granted) => "granted".to_string(),
+        Ok(PermissionState::Denied) => "denied".to_string(),
+        Ok(PermissionState::Prompt) | Ok(PermissionState::PromptWithRationale) => {
+            "prompt".to_string()
+        }
+        Err(_) => "unavailable".to_string(),
+    }
+}
 
 #[tauri::command]
 fn list_jobs() -> Result<Vec<DownloadJob>, String> {
     recover_stale_jobs()
 }
 
-/// Opens ONLY the fixed Downloads\vid-save folder in Windows Explorer.
+/// Opens ONLY the configured vid-save download folder (or default fallback) in Explorer.
 /// Never accepts an arbitrary path from the frontend.
 #[tauri::command]
 fn open_downloads_folder() -> Result<(), String> {
-    let dir = downloads_dir()?;
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("Failed to create downloads folder ({}): {e}", dir.display()))?;
-
-    Command::new("explorer.exe")
-        .arg(&dir)
-        .spawn()
-        .map_err(|e| format!("Failed to open Explorer ({}): {e}", dir.display()))?;
-    Ok(())
+    open_configured_downloads_folder()
 }
 
 fn spawn_host_worker(job_id: &str) -> Result<(), String> {
@@ -159,8 +243,8 @@ fn delete_job_file(job_id: String) -> Result<(), String> {
         return Err("Only completed jobs can delete their output file.".to_string());
     }
     if let Some(ref output_path) = job.output_path {
-        let allowed_dir = downloads_dir()?;
-        delete_file_inside_dir(output_path, &allowed_dir)?;
+        let allowed_dirs = allowed_download_dirs();
+        delete_file_inside_allowed_dirs(output_path, &allowed_dirs)?;
     }
     delete_job(&job_id)
 }
@@ -178,25 +262,140 @@ fn clear_completed_jobs() -> Result<usize, String> {
     Ok(removed)
 }
 
-fn spawn_heartbeat_thread() {
+/// Runs the background heartbeat writer (every 2s) and terminal-state notification
+/// watcher (every 1s).
+///
+/// Design note: the download worker (`vid-save-host --run-job <id>`) runs detached
+/// from this desktop app, so the app detects completion/failure transitions by
+/// watching the job JSON files on disk. Doing this in Rust ensures notifications
+/// still fire reliably even when the main window is hidden in the system tray.
+fn spawn_background_monitor(app: AppHandle) {
     let _ = write_heartbeat();
-    thread::spawn(|| loop {
-        thread::sleep(Duration::from_secs(2));
-        let _ = write_heartbeat();
+    let initial_jobs = recover_stale_jobs().unwrap_or_default();
+    let mut status_tracker = seed_status_tracker(&initial_jobs);
+
+    thread::spawn(move || {
+        let mut last_heartbeat = Instant::now();
+
+        while !STOP_MONITOR.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_secs(1));
+            if STOP_MONITOR.load(Ordering::SeqCst) {
+                break;
+            }
+
+            if last_heartbeat.elapsed() >= Duration::from_secs(2) {
+                let _ = write_heartbeat();
+                last_heartbeat = Instant::now();
+            }
+
+            if let Ok(jobs) = recover_stale_jobs() {
+                let settings = load_settings();
+                let events = detect_terminal_transitions(
+                    &mut status_tracker,
+                    &jobs,
+                    settings.notifications_enabled,
+                );
+                for event in events {
+                    // Fail gracefully if OS notification permission is denied/unavailable.
+                    let perm = app.notification().permission_state();
+                    if matches!(perm, Ok(PermissionState::Denied)) {
+                        eprintln!("[vid-save] notification skipped: permission denied");
+                        continue;
+                    }
+                    if let Err(err) = app
+                        .notification()
+                        .builder()
+                        .title(&event.title)
+                        .body(&event.body)
+                        .show()
+                    {
+                        eprintln!("[vid-save] notification failed: {err}");
+                    }
+                }
+            }
+        }
+
+        cleanup_heartbeat();
     });
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open_item = MenuItem::with_id(app, "open", "Open vid-save", true, None::<&str>)?;
+    let folder_item =
+        MenuItem::with_id(app, "open_folder", "Open downloads folder", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open_item, &folder_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("vid-save")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_and_focus_main_window(app),
+            "open_folder" => {
+                if let Err(err) = open_configured_downloads_folder() {
+                    eprintln!("[vid-save] tray open folder error: {err}");
+                }
+            }
+            "quit" => {
+                QUIT_REQUESTED.store(true, Ordering::SeqCst);
+                STOP_MONITOR.store(true, Ordering::SeqCst);
+                cleanup_heartbeat();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_and_focus_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    let _tray = builder.build(app)?;
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        // Must be registered FIRST so launching a second instance focuses the existing window.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_and_focus_main_window(app);
+        }))
         .plugin(tauri_plugin_opener::init())
-        .setup(|_app| {
-            let _ = recover_stale_jobs();
-            spawn_heartbeat_thread();
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            build_tray(app.handle())?;
+            spawn_background_monitor(app.handle().clone());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if !QUIT_REQUESTED.load(Ordering::SeqCst) && load_settings().minimize_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    STOP_MONITOR.store(true, Ordering::SeqCst);
+                    cleanup_heartbeat();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             metadata::get_video_info,
+            get_app_info,
+            get_settings,
+            update_settings,
+            get_notification_permission,
             list_jobs,
             open_downloads_folder,
             pause_job,
@@ -206,6 +405,15 @@ pub fn run() {
             delete_job_file,
             clear_completed_jobs
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|_app_handle, event| {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit)
+            && (QUIT_REQUESTED.load(Ordering::SeqCst) || !load_settings().minimize_to_tray)
+        {
+            STOP_MONITOR.store(true, Ordering::SeqCst);
+            cleanup_heartbeat();
+        }
+    });
 }

@@ -37,12 +37,18 @@ body {
 }
 
 .app {
+  min-height: 100vh;
   max-width: 780px;
   margin: 0 auto;
-  padding: 20px 24px 32px;
+  padding: 20px 24px 18px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.view,
+.settings-card {
+  flex: 1;
 }
 
 .header {
@@ -56,6 +62,7 @@ body {
 
 .header-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -90,7 +97,8 @@ button:disabled {
   cursor: wait;
 }
 
-button:focus-visible {
+button:focus-visible,
+input:focus-visible {
   outline: 2px solid var(--accent-bright);
   outline-offset: 2px;
 }
@@ -104,6 +112,23 @@ button:focus-visible {
 
 .btn-secondary:hover:not(:disabled) {
   background: var(--surface-hover);
+}
+
+.btn-icon {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.btn-icon:hover:not(:disabled),
+.btn-icon.is-active {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--accent-bright);
 }
 
 .btn-primary-sm {
@@ -329,6 +354,100 @@ button:focus-visible {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* Settings view */
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 18px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  align-self: stretch;
+  max-height: fit-content;
+}
+
+.settings-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-label-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-label {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.settings-hint {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.folder-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.text-input {
+  flex: 1;
+  min-width: 240px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.85rem;
+}
+
+.toggle-checkbox {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.settings-footer {
+  min-height: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-feedback {
+  font-size: 0.8rem;
+  color: var(--success-text);
+}
+
+/* Footer */
+.footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.76rem;
+  color: var(--muted);
+  text-align: center;
 }
 
 [hidden] {

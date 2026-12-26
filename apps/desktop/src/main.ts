@@ -1,4 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  isPermissionGranted,
+  requestPermission,
+} from "@tauri-apps/plugin-notification";
 
 type JobStatus =
   | "queued"
@@ -32,15 +37,29 @@ interface DownloadJob {
   stalled?: boolean;
 }
 
+interface Settings {
+  download_dir: string;
+  notifications_enabled: boolean;
+  minimize_to_tray: boolean;
+}
+
+interface AppInfo {
+  name: string;
+  version: string;
+  default_download_dir: string;
+  third_party_summary: string;
+}
+
 type ConfirmKind = "remove" | "delete";
 
 const POLL_INTERVAL_MS = 1000;
 
-// UI state preserved across 1-second poll refreshes
 const pendingConfirm = new Map<string, ConfirmKind>();
 const inFlightJobs = new Set<string>();
 const cardErrors = new Map<string, string>();
 let isClearingCompleted = false;
+let showingSettings = false;
+let savedFeedbackTimer: number | null = null;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1000) return `${Math.round(bytes)} B`;
@@ -130,17 +149,194 @@ function makeButton(
 }
 
 window.addEventListener("DOMContentLoaded", () => {
-  const clearCompletedBtn = document.getElementById(
-    "clear-completed-btn"
-  ) as HTMLButtonElement;
-  const openFolderBtn = document.getElementById(
-    "open-folder-btn"
-  ) as HTMLButtonElement;
+  const viewSubtitle = document.getElementById("view-subtitle") as HTMLSpanElement;
+  const clearCompletedBtn = document.getElementById("clear-completed-btn") as HTMLButtonElement;
+  const openFolderBtn = document.getElementById("open-folder-btn") as HTMLButtonElement;
+  const settingsToggleBtn = document.getElementById("settings-toggle-btn") as HTMLButtonElement;
   const errorBanner = document.getElementById("error-banner") as HTMLParagraphElement;
+  const downloadsView = document.getElementById("downloads-view") as HTMLElement;
+  const settingsView = document.getElementById("settings-view") as HTMLElement;
   const emptyState = document.getElementById("empty-state") as HTMLElement;
   const jobsList = document.getElementById("jobs-list") as HTMLUListElement;
+  const downloadDirInput = document.getElementById("download-dir-input") as HTMLInputElement;
+  const browseDirBtn = document.getElementById("browse-dir-btn") as HTMLButtonElement;
+  const resetDirBtn = document.getElementById("reset-dir-btn") as HTMLButtonElement;
+  const notificationsToggle = document.getElementById("notifications-toggle") as HTMLInputElement;
+  const notificationStatus = document.getElementById("notification-status") as HTMLParagraphElement;
+  const trayToggle = document.getElementById("tray-toggle") as HTMLInputElement;
+  const settingsFeedback = document.getElementById("settings-feedback") as HTMLParagraphElement;
+  const settingsError = document.getElementById("settings-error") as HTMLParagraphElement;
+  const footerText = document.getElementById("footer-text") as HTMLSpanElement;
 
   let latestJobs: DownloadJob[] = [];
+  let appInfo: AppInfo | null = null;
+  let currentSettings: Settings = {
+    download_dir: "",
+    notifications_enabled: true,
+    minimize_to_tray: true,
+  };
+
+  function showSavedFeedback() {
+    settingsError.hidden = true;
+    settingsFeedback.textContent = "Saved";
+    settingsFeedback.hidden = false;
+    if (savedFeedbackTimer !== null) {
+      window.clearTimeout(savedFeedbackTimer);
+    }
+    savedFeedbackTimer = window.setTimeout(() => {
+      settingsFeedback.hidden = true;
+      savedFeedbackTimer = null;
+    }, 1800);
+  }
+
+  function showSettingsError(message: string) {
+    settingsFeedback.hidden = true;
+    settingsError.textContent = message;
+    settingsError.hidden = false;
+  }
+
+  async function refreshNotificationStatus() {
+    try {
+      const granted = await isPermissionGranted();
+      if (granted) {
+        notificationStatus.textContent =
+          "Notify when a download completes or fails. (Permission: granted)";
+        return;
+      }
+      const rustState = await invoke<string>("get_notification_permission");
+      if (rustState === "denied") {
+        notificationStatus.textContent =
+          "Notifications are blocked by Windows Settings. Downloads still continue normally.";
+      } else if (rustState === "unavailable") {
+        notificationStatus.textContent =
+          "Notifications are unavailable on this system. Downloads still continue normally.";
+      } else {
+        notificationStatus.textContent =
+          "Notify when a download completes or fails. (Permission: prompt)";
+      }
+    } catch {
+      notificationStatus.textContent =
+        "Notifications status could not be checked. Downloads still continue normally.";
+    }
+  }
+
+  function applySettingsToForm(settings: Settings) {
+    currentSettings = settings;
+    downloadDirInput.value = settings.download_dir;
+    notificationsToggle.checked = settings.notifications_enabled;
+    trayToggle.checked = settings.minimize_to_tray;
+  }
+
+  async function persistSettings(next: Settings): Promise<boolean> {
+    try {
+      const saved = await invoke<Settings>("update_settings", { settings: next });
+      applySettingsToForm(saved);
+      showSavedFeedback();
+      return true;
+    } catch (err) {
+      showSettingsError(typeof err === "string" ? err : String(err));
+      return false;
+    }
+  }
+
+  async function loadInitialInfoAndSettings() {
+    try {
+      appInfo = await invoke<AppInfo>("get_app_info");
+      footerText.textContent = `${appInfo.name} v${appInfo.version} • ${appInfo.third_party_summary}`;
+    } catch {
+      footerText.textContent = "vid-save";
+    }
+
+    try {
+      const loaded = await invoke<Settings>("get_settings");
+      applySettingsToForm(loaded);
+    } catch (err) {
+      showSettingsError(typeof err === "string" ? err : String(err));
+    }
+
+    await refreshNotificationStatus();
+  }
+
+  function setView(showSettings: boolean) {
+    showingSettings = showSettings;
+    downloadsView.hidden = showSettings;
+    settingsView.hidden = !showSettings;
+    settingsToggleBtn.classList.toggle("is-active", showSettings);
+    settingsToggleBtn.setAttribute("aria-pressed", String(showSettings));
+    viewSubtitle.textContent = showSettings ? "Settings" : "Downloads";
+    clearCompletedBtn.hidden =
+      showSettings || !latestJobs.some((j) => j.status === "completed");
+    if (showSettings) {
+      void refreshNotificationStatus();
+    }
+  }
+
+  settingsToggleBtn.addEventListener("click", () => {
+    setView(!showingSettings);
+  });
+
+  downloadDirInput.addEventListener("change", () => {
+    void persistSettings({
+      ...currentSettings,
+      download_dir: downloadDirInput.value,
+    });
+  });
+
+  browseDirBtn.addEventListener("click", async () => {
+    try {
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        defaultPath: currentSettings.download_dir || undefined,
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        await persistSettings({
+          ...currentSettings,
+          download_dir: selected,
+        });
+      }
+    } catch (err) {
+      showSettingsError(typeof err === "string" ? err : String(err));
+    }
+  });
+
+  resetDirBtn.addEventListener("click", async () => {
+    const defaultDir = appInfo?.default_download_dir;
+    if (!defaultDir) {
+      showSettingsError("Default downloads folder is unavailable.");
+      return;
+    }
+    await persistSettings({
+      ...currentSettings,
+      download_dir: defaultDir,
+    });
+  });
+
+  notificationsToggle.addEventListener("change", async () => {
+    const enabled = notificationsToggle.checked;
+    if (enabled) {
+      try {
+        const granted = await isPermissionGranted();
+        if (!granted) {
+          await requestPermission();
+        }
+      } catch {
+        // Permission check/request failure must not block saving or downloads.
+      }
+      await refreshNotificationStatus();
+    }
+    await persistSettings({
+      ...currentSettings,
+      notifications_enabled: enabled,
+    });
+  });
+
+  trayToggle.addEventListener("change", () => {
+    void persistSettings({
+      ...currentSettings,
+      minimize_to_tray: trayToggle.checked,
+    });
+  });
 
   async function runJobAction(jobId: string, command: string) {
     if (inFlightJobs.has(jobId)) return;
@@ -199,7 +395,6 @@ window.addEventListener("DOMContentLoaded", () => {
       li.classList.add("is-muted");
     }
 
-    // Thumbnail
     const thumbWrap = document.createElement("div");
     thumbWrap.className = "job-thumb-wrap";
     if (job.thumbnail_url) {
@@ -224,7 +419,6 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     li.appendChild(thumbWrap);
 
-    // Body
     const body = document.createElement("div");
     body.className = "job-body";
 
@@ -247,7 +441,6 @@ window.addEventListener("DOMContentLoaded", () => {
     meta.textContent = buildMetaLine(job);
     body.appendChild(meta);
 
-    // Progress bar
     const track = document.createElement("div");
     track.className = "progress-track";
     const fill = document.createElement("div");
@@ -281,7 +474,6 @@ window.addEventListener("DOMContentLoaded", () => {
       body.appendChild(actionErrEl);
     }
 
-    // Per-job action buttons
     const actions = document.createElement("div");
     actions.className = "job-actions";
 
@@ -386,10 +578,9 @@ window.addEventListener("DOMContentLoaded", () => {
   function renderJobs(jobs: DownloadJob[]) {
     latestJobs = jobs;
     const hasCompleted = jobs.some((j) => j.status === "completed");
-    clearCompletedBtn.hidden = !hasCompleted;
+    clearCompletedBtn.hidden = showingSettings || !hasCompleted;
     emptyState.hidden = jobs.length > 0;
 
-    // Clean up stale confirm/error state for removed jobs
     const activeIds = new Set(jobs.map((j) => j.id));
     for (const id of pendingConfirm.keys()) {
       if (!activeIds.has(id)) pendingConfirm.delete(id);
@@ -417,6 +608,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  void loadInitialInfoAndSettings();
   void refreshJobs();
   window.setInterval(() => {
     void refreshJobs();

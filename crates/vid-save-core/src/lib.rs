@@ -1,16 +1,23 @@
 pub mod jobs;
+pub mod settings;
+
 pub use jobs::{
-    DEAD_WORKER_STALE_MS, DownloadJob, DownloadMode, DownloadRequest, JobStatus, OutputEvent,
-    ProgressUpdate, STALL_THRESHOLD_MS, UNEXPECTED_STOP_ERROR, ValidatedDownloadRequest,
-    app_data_dir, apply_progress_update, build_download_args, can_cancel, can_delete_file,
-    can_pause, can_remove, can_resume, delete_file_inside_dir, delete_job, delete_job_in_dir,
-    downloads_dir, generate_job_id, heartbeat_path, is_heartbeat_fresh, is_heartbeat_fresh_at,
-    is_pid_alive, is_valid_format_id, is_valid_job_id, jobs_dir, kill_process_tree, list_jobs,
-    list_jobs_in_dir, load_job, load_job_in_dir, new_queued_job, now_millis,
-    parse_already_downloaded_path, parse_output_line, recover_stale_jobs,
-    recover_stale_jobs_in_dir, resolve_ffmpeg_path, resolve_host_exe_path, save_job,
-    save_job_in_dir, update_stall_state, validate_download_request, write_heartbeat,
-    write_heartbeat_to,
+    DEAD_WORKER_STALE_MS, DownloadJob, DownloadMode, DownloadRequest, JobNotificationEvent,
+    JobStatus, OutputEvent, ProgressUpdate, STALL_THRESHOLD_MS, UNEXPECTED_STOP_ERROR,
+    ValidatedDownloadRequest, app_data_dir, apply_progress_update, build_download_args,
+    can_cancel, can_delete_file, can_pause, can_remove, can_resume,
+    delete_file_inside_allowed_dirs, delete_file_inside_dir, delete_job, delete_job_in_dir,
+    detect_terminal_transitions, downloads_dir, generate_job_id, heartbeat_path,
+    is_heartbeat_fresh, is_heartbeat_fresh_at, is_pid_alive, is_valid_format_id, is_valid_job_id,
+    jobs_dir, kill_process_tree, list_jobs, list_jobs_in_dir, load_job, load_job_in_dir,
+    new_queued_job, now_millis, parse_already_downloaded_path, parse_output_line,
+    recover_stale_jobs, recover_stale_jobs_in_dir, resolve_ffmpeg_path, resolve_host_exe_path,
+    save_job, save_job_in_dir, seed_status_tracker, truncate_notification_text,
+    update_stall_state, validate_download_request, write_heartbeat, write_heartbeat_to,
+};
+pub use settings::{
+    Settings, allowed_download_dirs, load_settings, load_settings_from, remove_heartbeat_at,
+    save_settings, save_settings_to, settings_path, validate_download_dir,
 };
 
 use serde::{Deserialize, Serialize};

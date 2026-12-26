@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use vid_save_core::{
     DownloadJob, DownloadRequest, JobStatus, OutputEvent, apply_progress_update,
     build_download_args, downloads_dir, format_ytdlp_error, is_heartbeat_fresh, load_job,
-    new_queued_job, now_millis, parse_already_downloaded_path, parse_output_line,
+    load_settings, new_queued_job, now_millis, parse_already_downloaded_path, parse_output_line,
     resolve_ffmpeg_path, resolve_ytdlp_path, save_job, update_stall_state,
-    validate_download_request,
+    validate_download_dir, validate_download_request,
 };
 
 const HOST_NAME: &str = "com.vidsave.host";
@@ -410,12 +410,16 @@ fn run_worker(job_id: &str) {
         }
     };
 
-    let output_dir = match downloads_dir() {
-        Ok(d) => d,
-        Err(e) => {
-            mark_job_failed_if_current(&mut job, my_epoch, e);
-            return;
-        }
+    let settings = load_settings();
+    let output_dir = match validate_download_dir(&settings.download_dir) {
+        Ok(dir) => PathBuf::from(dir),
+        Err(_) => match downloads_dir() {
+            Ok(d) => d,
+            Err(e) => {
+                mark_job_failed_if_current(&mut job, my_epoch, e);
+                return;
+            }
+        },
     };
 
     if let Err(e) = fs::create_dir_all(&output_dir) {

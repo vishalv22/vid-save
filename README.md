@@ -2,26 +2,30 @@
 
 A Windows video downloader for common social platforms (YouTube, Instagram, Facebook) combining a lightweight Chromium extension with a native Windows desktop download manager.
 
-> **Status:** Milestone 5A (Download controls + honest combined progress). The desktop app supports **Pause**, **Resume / Retry**, **Cancel**, **Remove**, **Delete file**, and **Clear completed**, plus combined two-stream progress and stall detection. System tray, notifications, and settings are planned for Milestone 5B. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** Milestone 5B (Tray, notifications, settings & polish). Supports system tray, close-to-tray, single-instance focusing, completion/failure Windows notifications, configurable download folder and toggles, plus full download controls. NSIS `.exe` installer and updater are planned for Milestone 6. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Tech Stack
 
-- **Shared core:** `crates/vid-save-core` (Rust library: URL validation, `yt-dlp`/`ffmpeg` resolution, metadata normalization, job store, control state, combined progress, stall detection)
+- **Shared core:** `crates/vid-save-core` (Rust library: URL validation, `yt-dlp`/`ffmpeg` resolution, metadata normalization, job store, settings store, control state, combined progress, stall/notification transition detection)
 - **Native host:** `apps/native-host` (`vid-save-host.exe`, Chrome Native Messaging stdio protocol + detached `--run-job` download worker)
-- **Desktop app:** Tauri v2 + Rust backend, vanilla TypeScript + Vite frontend (no React)
+- **Desktop app:** Tauri v2 (`tray-icon`, `single-instance`, `dialog`, `notification`, `opener`) + Rust backend, vanilla TypeScript + Vite frontend (no React)
 - **Browser extension:** Plain HTML/CSS/JavaScript, Manifest V3, no build step (pinned ID `nclphdaahecnbcgggmloenilacidajbg`)
 - **Download engine:** Bundled `yt-dlp.exe` + `ffmpeg.exe` sidecars ([Third-Party Notices](docs/THIRD_PARTY.md))
 - **Installer & updates (planned):** NSIS `.exe` via Tauri bundler + Tauri updater
 
-## Where Downloads Are Saved
+## Where Files Live
 
-All downloads are saved to your user Downloads folder:
+- **Default downloads folder:** `%USERPROFILE%\Downloads\vid-save\` (changeable in Settings)
+- **Settings file:** `%LOCALAPPDATA%\vid-save\settings.json`
+- **Job store:** `%LOCALAPPDATA%\vid-save\jobs\<id>.json`
+- **Heartbeat file:** `%LOCALAPPDATA%\vid-save\app.heartbeat`
 
-```text
-%USERPROFILE%\Downloads\vid-save\
-```
+## System Tray & Single Instance
 
-Job metadata files are stored at `%LOCALAPPDATA%\vid-save\jobs\<id>.json`.
+- Closing the main window hides **vid-save** to the system tray when **Minimize to tray** is enabled (default: on). Heartbeat and notifications keep running while hidden.
+- Left-clicking the tray icon opens/focuses the window.
+- Right-clicking the tray icon provides **Open vid-save**, **Open downloads folder**, and **Quit** (fully exits and stops the heartbeat).
+- Launching **vid-save** a second time focuses the existing window (unhiding from tray if needed) instead of opening a duplicate instance.
 
 ## Download Controls
 
@@ -31,9 +35,7 @@ Job metadata files are stored at `%LOCALAPPDATA%\vid-save\jobs\<id>.json`.
 | `downloading` / `merging` | Pause, Cancel | Kills only that job's recorded process tree; keeps `.part` files so Resume continues them. |
 | `paused` / `cancelled` | Resume, Remove | Resume spawns `vid-save-host.exe --run-job <id>` with `--continue`. Remove deletes only the job entry. |
 | `failed` | Retry, Remove | Retry resumes from partial files if present. |
-| `completed` | Open folder, Remove, Delete file | Remove keeps the file; Delete file deletes strictly inside `Downloads\vid-save` after inline confirmation. |
-
-Header also provides **Clear completed** (when completed jobs exist) and **Open folder**.
+| `completed` | Open folder, Remove, Delete file | Remove keeps the file; Delete file deletes strictly inside the configured download folder or default `Downloads\vid-save`. |
 
 ## Documentation
 
@@ -59,12 +61,6 @@ pwsh -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg.ps1
 pwsh -ExecutionPolicy Bypass -File scripts/install-native-host.ps1
 ```
 
-To uninstall:
-
-```powershell
-pwsh -ExecutionPolicy Bypass -File scripts/uninstall-native-host.ps1
-```
-
 ### 3. Load / Reload the Browser Extension (Unpacked)
 
 1. Open Chrome, Edge, or Brave → `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
@@ -86,5 +82,5 @@ cargo test -p vid-save-core -p vid-save-host
 cargo check -p vid-save
 cd apps/desktop && npm run build
 node --test extension/popup-logic.test.mjs
-node scripts/test-controls-e2e.mjs
+node scripts/test-settings-e2e.mjs
 ```
