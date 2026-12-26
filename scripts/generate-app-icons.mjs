@@ -1,6 +1,6 @@
-// Generates all Tauri Windows desktop app icons (including multi-resolution icon.ico)
-// using the exact same vid-save visual identity as scripts/generate-extension-icons.mjs
-// (dark rounded square + violet download arrow). Zero external dependencies.
+// Syncs all Tauri Windows desktop app icons and the in-app logo from the
+// committed source icon pack at assets/icons/app/ (rounded-square V icon).
+// Zero external dependencies.
 //
 // Usage: node scripts/generate-app-icons.mjs
 
@@ -11,111 +11,150 @@ import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const OUT_DIR = path.resolve(
-  __dirname,
-  "..",
-  "apps",
-  "desktop",
-  "src-tauri",
-  "icons"
-);
+const REPO_ROOT = path.resolve(__dirname, "..");
+const SRC_DIR = path.join(REPO_ROOT, "assets", "icons", "app");
+const OUT_DIR = path.join(REPO_ROOT, "apps", "desktop", "src-tauri", "icons");
+const PUBLIC_LOGO_PATH = path.join(REPO_ROOT, "apps", "desktop", "public", "vid-save-logo.png");
 
-// Palette (matches scripts/generate-extension-icons.mjs)
-const BG_TOP = [22, 24, 34];       // #161822
-const BG_BOTTOM = [13, 15, 22];    // #0d0f16
-const BORDER = [58, 52, 86];       // subtle violet-tinted edge
-const ARROW_TOP = [167, 139, 250]; // #a78bfa
-const ARROW_BOT = [124, 58, 237];  // #7c3aed
-
-function clamp01(v) {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
 }
 
-function lerp(a, b, t) {
-  return a + (b - a) * t;
+function decodePngRgba8(buffer) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (buffer.length < 8 || !buffer.subarray(0, 8).equals(sig)) {
+    throw new Error("Invalid PNG signature.");
+  }
+
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatParts = [];
+
+  while (offset < buffer.length) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.subarray(offset + 4, offset + 8).toString("ascii");
+    const data = buffer.subarray(offset + 8, offset + 8 + length);
+    offset += 12 + length;
+
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === "IDAT") {
+      idatParts.push(data);
+    } else if (type === "IEND") {
+      break;
+    }
+  }
+
+  if (bitDepth !== 8 || colorType !== 6 || width <= 0 || height <= 0) {
+    throw new Error(
+      `Unsupported PNG format (expected 8-bit RGBA, got bitDepth=${bitDepth}, colorType=${colorType}).`
+    );
+  }
+
+  const raw = zlib.inflateSync(Buffer.concat(idatParts));
+  const bpp = 4;
+  const stride = width * bpp;
+  const out = Buffer.alloc(height * stride);
+
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const rowStart = y * (stride + 1) + 1;
+    const outStart = y * stride;
+
+    for (let x = 0; x < stride; x++) {
+      const curr = raw[rowStart + x];
+      const left = x >= bpp ? out[outStart + x - bpp] : 0;
+      const up = y > 0 ? out[outStart - stride + x] : 0;
+      const upLeft = y > 0 && x >= bpp ? out[outStart - stride + x - bpp] : 0;
+      let val;
+      switch (filter) {
+        case 0:
+          val = curr;
+          break;
+        case 1:
+          val = (curr + left) & 0xff;
+          break;
+        case 2:
+          val = (curr + up) & 0xff;
+          break;
+        case 3:
+          val = (curr + ((left + up) >>> 1)) & 0xff;
+          break;
+        case 4:
+          val = (curr + paethPredictor(left, up, upLeft)) & 0xff;
+          break;
+        default:
+          throw new Error(`Unsupported PNG filter type ${filter}.`);
+      }
+      out[outStart + x] = val;
+    }
+  }
+
+  return { width, height, rgba: out };
 }
 
-function sdRoundedBox(px, py, halfW, halfH, r) {
-  const qx = Math.abs(px) - (halfW - r);
-  const qy = Math.abs(py) - (halfH - r);
-  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
-}
+function downsampleRgba(src, targetSize) {
+  const { width: sw, height: sh, rgba } = src;
+  const dst = Buffer.alloc(targetSize * targetSize * 4);
+  const scaleX = sw / targetSize;
+  const scaleY = sh / targetSize;
 
-function pointInTriangle(px, py, ax, ay, bx, by, cx, cy) {
-  const d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
-  const d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
-  const d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
-  const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
-  const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
-  return !(hasNeg && hasPos);
-}
+  for (let dy = 0; dy < targetSize; dy++) {
+    const y0 = dy * scaleY;
+    const y1 = (dy + 1) * scaleY;
+    const iy0 = Math.floor(y0);
+    const iy1 = Math.min(sh, Math.ceil(y1));
 
-function inDownloadArrow(u, v) {
-  const inShaft = u >= 0.41 && u <= 0.59 && v >= 0.21 && v <= 0.52;
-  const inHead = pointInTriangle(u, v, 0.25, 0.47, 0.75, 0.47, 0.5, 0.73);
-  const inTray = u >= 0.26 && u <= 0.74 && v >= 0.77 && v <= 0.855;
-  return inShaft || inHead || inTray;
-}
+    for (let dx = 0; dx < targetSize; dx++) {
+      const x0 = dx * scaleX;
+      const x1 = (dx + 1) * scaleX;
+      const ix0 = Math.floor(x0);
+      const ix1 = Math.min(sw, Math.ceil(x1));
 
-function renderIcon(size) {
-  const buf = Buffer.alloc(size * size * 4);
-  const sup = size <= 32 ? 8 : size <= 128 ? 4 : 2;
-  const invSup = 1 / sup;
-  const invSupSq = invSup * invSup;
-  const half = 0.46;
-  const radius = 0.12;
-  const borderWidth = size <= 16 ? 0.045 : 0.032;
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let aSum = 0;
+      let wSum = 0;
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let rAcc = 0;
-      let gAcc = 0;
-      let bAcc = 0;
-      let aAcc = 0;
-
-      for (let sy = 0; sy < sup; sy++) {
-        for (let sx = 0; sx < sup; sx++) {
-          const u = (x + (sx + 0.5) * invSup) / size;
-          const v = (y + (sy + 0.5) * invSup) / size;
-          const d = sdRoundedBox(u - 0.5, v - 0.5, half, half, radius);
-          if (d > 0) continue;
-
-          let r;
-          let g;
-          let b;
-          if (inDownloadArrow(u, v)) {
-            const t = clamp01((v - 0.21) / 0.65);
-            r = lerp(ARROW_TOP[0], ARROW_BOT[0], t);
-            g = lerp(ARROW_TOP[1], ARROW_BOT[1], t);
-            b = lerp(ARROW_TOP[2], ARROW_BOT[2], t);
-          } else if (d > -borderWidth) {
-            r = BORDER[0];
-            g = BORDER[1];
-            b = BORDER[2];
-          } else {
-            const t = clamp01(v);
-            r = lerp(BG_TOP[0], BG_BOTTOM[0], t);
-            g = lerp(BG_TOP[1], BG_BOTTOM[1], t);
-            b = lerp(BG_TOP[2], BG_BOTTOM[2], t);
-          }
-
-          rAcc += r;
-          gAcc += g;
-          bAcc += b;
-          aAcc += 1;
+      for (let sy = iy0; sy < iy1; sy++) {
+        const wy = Math.min(sy + 1, y1) - Math.max(sy, y0);
+        for (let sx = ix0; sx < ix1; sx++) {
+          const wx = Math.min(sx + 1, x1) - Math.max(sx, x0);
+          const w = wx * wy;
+          const idx = (sy * sw + sx) * 4;
+          const a = rgba[idx + 3] / 255;
+          rSum += rgba[idx] * a * w;
+          gSum += rgba[idx + 1] * a * w;
+          bSum += rgba[idx + 2] * a * w;
+          aSum += a * w;
+          wSum += w;
         }
       }
 
-      const idx = (y * size + x) * 4;
-      if (aAcc > 0) {
-        buf[idx] = Math.round(rAcc / aAcc);
-        buf[idx + 1] = Math.round(gAcc / aAcc);
-        buf[idx + 2] = Math.round(bAcc / aAcc);
-        buf[idx + 3] = Math.round(aAcc * invSupSq * 255);
+      const outIdx = (dy * targetSize + dx) * 4;
+      if (aSum > 0 && wSum > 0) {
+        dst[outIdx] = Math.round(rSum / aSum);
+        dst[outIdx + 1] = Math.round(gSum / aSum);
+        dst[outIdx + 2] = Math.round(bSum / aSum);
+        dst[outIdx + 3] = Math.round((aSum / wSum) * 255);
       }
     }
   }
-  return buf;
+
+  return dst;
 }
 
 const CRC_TABLE = new Uint32Array(256);
@@ -166,48 +205,36 @@ function encodePng(size, rgba) {
   ]);
 }
 
-// Multi-resolution Windows ICO containing PNG-encoded icon images (supported on Vista+).
-function encodeIco(entries) {
-  const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // type: icon
-  header.writeUInt16LE(entries.length, 4);
-
-  const dirEntries = [];
-  let offset = 6 + entries.length * 16;
-
-  for (const { size, png } of entries) {
-    const entry = Buffer.alloc(16);
-    entry[0] = size >= 256 ? 0 : size;
-    entry[1] = size >= 256 ? 0 : size;
-    entry[2] = 0; // palette count
-    entry[3] = 0; // reserved
-    entry.writeUInt16LE(1, 4); // planes
-    entry.writeUInt16LE(32, 6); // bpp
-    entry.writeUInt32LE(png.length, 8);
-    entry.writeUInt32LE(offset, 12);
-    dirEntries.push(entry);
-    offset += png.length;
+function copyExact(srcName, destPath) {
+  const srcPath = path.join(SRC_DIR, srcName);
+  if (!fs.existsSync(srcPath)) {
+    throw new Error(`Missing source icon: ${srcPath}`);
   }
-
-  return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.png)]);
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.copyFileSync(srcPath, destPath);
+  const stat = fs.statSync(destPath);
+  console.log(`Copied ${srcName} -> ${path.relative(REPO_ROOT, destPath)} (${stat.size} bytes)`);
 }
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
-const cache = new Map();
-function getPng(size) {
-  if (!cache.has(size)) {
-    cache.set(size, encodePng(size, renderIcon(size)));
-  }
-  return cache.get(size);
+// Exact files from the committed source icon pack
+const directCopies = [
+  ["icon32.png", path.join(OUT_DIR, "32x32.png")],
+  ["icon128.png", path.join(OUT_DIR, "128x128.png")],
+  ["icon256.png", path.join(OUT_DIR, "128x128@2x.png")],
+  ["icon512.png", path.join(OUT_DIR, "icon.png")],
+  ["icon.ico", path.join(OUT_DIR, "icon.ico")],
+  ["icon128.png", PUBLIC_LOGO_PATH],
+];
+
+for (const [srcName, destPath] of directCopies) {
+  copyExact(srcName, destPath);
 }
 
-const pngTargets = [
-  ["32x32.png", 32],
-  ["128x128.png", 128],
-  ["128x128@2x.png", 256],
-  ["icon.png", 512],
+// Resample Windows Store / Tile PNGs from the 1024px source icon
+const master = decodePngRgba8(fs.readFileSync(path.join(SRC_DIR, "icon1024.png")));
+const resizedTargets = [
   ["Square30x30Logo.png", 30],
   ["Square44x44Logo.png", 44],
   ["Square71x71Logo.png", 71],
@@ -220,15 +247,10 @@ const pngTargets = [
   ["StoreLogo.png", 50],
 ];
 
-for (const [filename, size] of pngTargets) {
-  const png = getPng(size);
+for (const [filename, size] of resizedTargets) {
+  const rgba = downsampleRgba(master, size);
+  const png = encodePng(size, rgba);
   const outPath = path.join(OUT_DIR, filename);
   fs.writeFileSync(outPath, png);
   console.log(`Generated ${filename} (${size}x${size}, ${png.length} bytes)`);
 }
-
-const icoSizes = [16, 24, 32, 48, 64, 128, 256];
-const ico = encodeIco(icoSizes.map((size) => ({ size, png: getPng(size) })));
-const icoPath = path.join(OUT_DIR, "icon.ico");
-fs.writeFileSync(icoPath, ico);
-console.log(`Generated icon.ico (${icoSizes.join(", ")} px, ${ico.length} bytes)`);
