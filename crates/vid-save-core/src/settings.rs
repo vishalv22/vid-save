@@ -250,6 +250,78 @@ pub fn remove_heartbeat_at(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
+/// Connection status reported from `%LOCALAPPDATA%\vid-save\extension-last-seen.txt`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtensionConnectionStatus {
+    pub connected: bool,
+    pub last_seen_ms: Option<u64>,
+    pub age_seconds: Option<u64>,
+}
+
+/// Returns `%LOCALAPPDATA%\vid-save\extension-last-seen.txt`.
+pub fn extension_last_seen_path() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("extension-last-seen.txt"))
+}
+
+/// Atomically records the last time the native host heard from the browser extension.
+pub fn write_extension_last_seen_to(path: &Path, now_ms: u64) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create app data dir ({}): {e}", parent.display()))?;
+    }
+    let seq = SETTINGS_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("txt.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(now_ms.to_string().as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to write temp extension-last-seen file: {e}"));
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to update extension-last-seen.txt: {e}")
+    })
+}
+
+pub fn write_extension_last_seen() -> Result<(), String> {
+    write_extension_last_seen_to(&extension_last_seen_path()?, crate::jobs::now_millis())
+}
+
+/// Reads extension connection status from `path` relative to `now_ms`.
+pub fn read_extension_last_seen_from(path: &Path, now_ms: u64) -> ExtensionConnectionStatus {
+    if !path.is_file() {
+        return ExtensionConnectionStatus {
+            connected: false,
+            last_seen_ms: None,
+            age_seconds: None,
+        };
+    }
+    let last_seen_ms = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok());
+    let age_seconds = last_seen_ms.map(|ts| now_ms.saturating_sub(ts) / 1000);
+    ExtensionConnectionStatus {
+        connected: true,
+        last_seen_ms,
+        age_seconds,
+    }
+}
+
+pub fn read_extension_last_seen() -> ExtensionConnectionStatus {
+    match extension_last_seen_path() {
+        Ok(path) => read_extension_last_seen_from(&path, crate::jobs::now_millis()),
+        Err(_) => ExtensionConnectionStatus {
+            connected: false,
+            last_seen_ms: None,
+            age_seconds: None,
+        },
+    }
+}
+
 /// Returns `%LOCALAPPDATA%\vid-save\app-path.txt`.
 pub fn app_path_file() -> Result<PathBuf, String> {
     Ok(app_data_dir()?.join("app-path.txt"))
@@ -429,6 +501,63 @@ mod tests {
         // Right name and exists
         fs::write(&missing_exe, b"x").unwrap();
         assert_eq!(read_validated_app_path(&path_file), Some(missing_exe));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extension_last_seen_round_trip_missing_and_corrupt() {
+        let dir = temp_dir("extseen");
+        let path = dir.join("extension-last-seen.txt");
+
+        // Missing file -> not connected
+        assert_eq!(
+            read_extension_last_seen_from(&path, 10_000),
+            ExtensionConnectionStatus {
+                connected: false,
+                last_seen_ms: None,
+                age_seconds: None,
+            }
+        );
+
+        // Atomic write + read with age calculation
+        write_extension_last_seen_to(&path, 100_000).unwrap();
+        assert_eq!(
+            read_extension_last_seen_from(&path, 105_500),
+            ExtensionConnectionStatus {
+                connected: true,
+                last_seen_ms: Some(100_000),
+                age_seconds: Some(5),
+            }
+        );
+
+        // Future timestamp saturates age to 0
+        assert_eq!(
+            read_extension_last_seen_from(&path, 90_000),
+            ExtensionConnectionStatus {
+                connected: true,
+                last_seen_ms: Some(100_000),
+                age_seconds: Some(0),
+            }
+        );
+
+        // No stray temp files left behind
+        let has_tmp = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("tmp"));
+        assert!(!has_tmp);
+
+        // Corrupt content still reports file exists (connected) with null timestamp/age
+        fs::write(&path, "not-a-timestamp").unwrap();
+        assert_eq!(
+            read_extension_last_seen_from(&path, 120_000),
+            ExtensionConnectionStatus {
+                connected: true,
+                last_seen_ms: None,
+                age_seconds: None,
+            }
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

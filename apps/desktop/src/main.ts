@@ -104,6 +104,12 @@ interface ExtensionSetupInfo {
   show_first_launch: boolean;
 }
 
+interface ExtensionConnectionStatus {
+  connected: boolean;
+  last_seen_ms: number | null;
+  age_seconds: number | null;
+}
+
 interface AppInfo {
   name: string;
   version: string;
@@ -369,6 +375,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const homeDownloadSuccess = document.getElementById("home-download-success") as HTMLDivElement;
   const homeJumpDownloadsBtn = document.getElementById("home-jump-downloads-btn") as HTMLButtonElement;
   const homeExtPromo = document.getElementById("home-ext-promo") as HTMLElement;
+  const homeExtConnected = document.getElementById("home-ext-connected") as HTMLDivElement;
   const homeGetExtBtn = document.getElementById("home-get-ext-btn") as HTMLButtonElement;
 
   // Downloads page
@@ -445,6 +452,7 @@ window.addEventListener("DOMContentLoaded", () => {
   let homeActiveIdx = -1;
   let isHomeDropdownOpen = false;
   let isStartingDownload = false;
+  let extensionConnected = false;
 
   const navButtons: Array<{ page: AppPage; btn: HTMLButtonElement; view: HTMLElement }> = [
     { page: "home", btn: navHomeBtn, view: homeView },
@@ -470,7 +478,9 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
 
-    if (next === "downloads") {
+    if (next === "home") {
+      void refreshExtensionStatus();
+    } else if (next === "downloads") {
       setDownloadsTab(chooseDefaultDownloadsTab(latestJobs), false);
       clearCompletedBtn.hidden = !latestJobs.some((j) => j.status === "completed");
     } else if (next === "settings") {
@@ -683,6 +693,22 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  function syncHomeExtensionBanner() {
+    const isReady = fetchState.status === "ready" && fetchState.info !== null;
+    homeExtPromo.hidden = isReady || extensionConnected;
+    homeExtConnected.hidden = isReady || !extensionConnected;
+  }
+
+  async function refreshExtensionStatus() {
+    try {
+      const status = await invoke<ExtensionConnectionStatus>("get_extension_connection_status");
+      extensionConnected = Boolean(status.connected);
+    } catch {
+      extensionConnected = false;
+    }
+    syncHomeExtensionBanner();
+  }
+
   function renderFetchState() {
     const isFetching = fetchState.status === "fetching";
     const isReady = fetchState.status === "ready" && fetchState.info !== null;
@@ -700,7 +726,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     homeResultCard.hidden = !isReady;
-    homeExtPromo.hidden = isReady;
+    syncHomeExtensionBanner();
 
     if (isReady && fetchState.info) {
       const info = fetchState.info;
@@ -1120,6 +1146,7 @@ window.addEventListener("DOMContentLoaded", () => {
       firstLaunchGuide.hidden = true;
     }
 
+    await refreshExtensionStatus();
     await refreshNotificationStatus();
     await refreshYtdlpInfo();
     renderUpdateState();
@@ -1639,6 +1666,9 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch (err) {
       errorBanner.textContent = typeof err === "string" ? err : String(err);
       errorBanner.hidden = false;
+    }
+    if (currentPage === "home") {
+      void refreshExtensionStatus();
     }
   }
 

@@ -13,7 +13,7 @@ use vid_save_core::{
     build_download_args, downloads_dir, format_ytdlp_error, is_heartbeat_fresh, load_job,
     load_settings, new_queued_job, now_millis, parse_already_downloaded_path, parse_output_line,
     resolve_ffmpeg_path, resolve_ytdlp_path, save_job, update_stall_state,
-    validate_download_dir, validate_download_request,
+    validate_download_dir, validate_download_request, write_extension_last_seen,
 };
 
 const HOST_NAME: &str = "com.vidsave.host";
@@ -682,6 +682,9 @@ fn main() {
                 break;
             }
         };
+
+        // Best-effort timestamp so the desktop app knows the extension has connected.
+        let _ = write_extension_last_seen();
 
         let response = handle_raw_request(&payload, vid_save_core::fetch_video_info_sync);
         if let Err(e) = write_response(&mut writer, response) {

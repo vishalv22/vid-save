@@ -13,14 +13,14 @@ use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 use tauri_plugin_opener::OpenerExt;
 use vid_save_core::{
-    DownloadJob, DownloadRequest, JobStatus, Settings, YtDlpInfo, YtDlpUpdateResult,
-    allowed_download_dirs, can_cancel, can_delete_file, can_pause, can_remove, can_resume,
-    delete_file_inside_allowed_dirs, delete_job, detect_terminal_transitions, downloads_dir,
-    heartbeat_path, inspect_native_host_ytdlp, kill_process_tree, load_job, load_settings,
-    native_host_ytdlp_path, new_queued_job, now_millis, recover_stale_jobs, remove_heartbeat_at,
-    resolve_host_exe_path, save_job, save_settings, seed_status_tracker, settings_path,
-    update_ytdlp_binary, validate_download_dir, validate_download_request, write_app_path,
-    write_heartbeat,
+    DownloadJob, DownloadRequest, ExtensionConnectionStatus, JobStatus, Settings, YtDlpInfo,
+    YtDlpUpdateResult, allowed_download_dirs, can_cancel, can_delete_file, can_pause, can_remove,
+    can_resume, delete_file_inside_allowed_dirs, delete_job, detect_terminal_transitions,
+    downloads_dir, heartbeat_path, inspect_native_host_ytdlp, kill_process_tree, load_job,
+    load_settings, native_host_ytdlp_path, new_queued_job, now_millis, read_extension_last_seen,
+    recover_stale_jobs, remove_heartbeat_at, resolve_host_exe_path, save_job, save_settings,
+    seed_status_tracker, settings_path, update_ytdlp_binary, validate_download_dir,
+    validate_download_request, write_app_path, write_heartbeat,
 };
 
 const PINNED_EXTENSION_ID: &str = "nclphdaahecnbcgggmloenilacidajbg";
@@ -75,6 +75,11 @@ fn resolve_extension_dir(app: &AppHandle) -> Result<PathBuf, String> {
         return Ok(fs::canonicalize(&dev_ext).unwrap_or(dev_ext));
     }
     Err("Bundled extension folder could not be found.".to_string())
+}
+
+#[tauri::command]
+fn get_extension_connection_status() -> ExtensionConnectionStatus {
+    read_extension_last_seen()
 }
 
 #[tauri::command]
@@ -534,6 +539,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             metadata::get_video_info,
             get_app_info,
+            get_extension_connection_status,
             get_extension_setup_info,
             open_extension_folder,
             get_settings,

@@ -17,9 +17,11 @@ pub use jobs::{
     update_stall_state, validate_download_request, write_heartbeat, write_heartbeat_to,
 };
 pub use settings::{
-    Settings, allowed_download_dirs, app_path_file, load_settings, load_settings_from,
-    read_validated_app_path, remove_heartbeat_at, save_settings, save_settings_to,
-    settings_path, validate_download_dir, write_app_path, write_app_path_to,
+    ExtensionConnectionStatus, Settings, allowed_download_dirs, app_path_file,
+    extension_last_seen_path, load_settings, load_settings_from, read_extension_last_seen,
+    read_extension_last_seen_from, read_validated_app_path, remove_heartbeat_at, save_settings,
+    save_settings_to, settings_path, validate_download_dir, write_app_path, write_app_path_to,
+    write_extension_last_seen, write_extension_last_seen_to,
 };
 pub use ytdlp_update::{
     YtDlpInfo, YtDlpUpdateResult, get_ytdlp_version, inspect_native_host_ytdlp,
