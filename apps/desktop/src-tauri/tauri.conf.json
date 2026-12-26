@@ -25,6 +25,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
     "licenseFile": "../../../docs/THIRD_PARTY.md",
     "externalBin": [
       "binaries/yt-dlp",
@@ -56,6 +57,17 @@
         "startMenuFolder": "vid-save",
         "installerIcon": "icons/icon.ico",
         "installerHooks": "nsis/hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlERjI4RUIxNEM5NjRDMkMKUldRc1RKWk1zWTd5blVnaElXSXJBZ0JKeUdUZStjT3BrM29OaHVkZ1BoYkRSM1pUSFZtbzVoMjEK",
+      "endpoints": [
+        "https://github.com/vishalv22/vid-save/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

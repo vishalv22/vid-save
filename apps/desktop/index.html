@@ -33,6 +33,7 @@
               <circle cx="12" cy="12" r="3"></circle>
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
+            <span id="update-dot" class="update-dot" aria-label="Update available" hidden></span>
           </button>
         </div>
       </header>
@@ -41,7 +42,6 @@
 
       <!-- Downloads view -->
       <section id="downloads-view" class="view">
-        <!-- First-launch extension setup guide -->
         <aside id="first-launch-guide" class="guide-card" aria-label="Browser extension setup" hidden>
           <div class="guide-header">
             <h2 class="guide-title">Set up the vid-save browser extension</h2>
@@ -112,6 +112,7 @@
           <input id="tray-toggle" type="checkbox" class="toggle-checkbox" />
         </div>
 
+        <!-- Browser extension setup -->
         <div class="settings-section-divider">
           <div class="settings-label-group">
             <span class="settings-label">Browser extension</span>
@@ -129,6 +130,58 @@
             <input id="settings-ext-dir" type="text" class="text-input mono" readonly />
             <button id="settings-open-ext-btn" type="button" class="btn-secondary">Open extension folder</button>
             <button id="settings-copy-ext-btn" type="button" class="btn-secondary">Copy path</button>
+          </div>
+        </div>
+
+        <!-- yt-dlp maintenance -->
+        <div class="settings-section-divider">
+          <div class="settings-inline-row">
+            <div class="settings-label-group">
+              <span class="settings-label">yt-dlp download engine</span>
+              <p id="ytdlp-version-text" class="settings-hint">Checking installed version…</p>
+            </div>
+            <button id="update-ytdlp-btn" type="button" class="btn-secondary">Update yt-dlp</button>
+          </div>
+          <p id="ytdlp-status-msg" class="settings-hint" role="status" aria-live="polite" hidden></p>
+          <p id="ytdlp-error-msg" class="job-error" role="alert" hidden></p>
+        </div>
+
+        <!-- About & updates -->
+        <div class="settings-section-divider">
+          <div class="settings-inline-row">
+            <div class="settings-label-group">
+              <span class="settings-label">About &amp; updates</span>
+              <p id="about-version-text" class="settings-hint">vid-save</p>
+            </div>
+            <div class="header-actions">
+              <button id="check-updates-btn" type="button" class="btn-secondary">Check for updates</button>
+              <button id="install-update-btn" type="button" class="btn-primary-sm" hidden>Download and install</button>
+              <button id="restart-update-btn" type="button" class="btn-primary-sm" hidden>Restart now</button>
+            </div>
+          </div>
+
+          <div class="settings-toggle-row compact-toggle">
+            <div class="settings-label-group">
+              <label for="auto-update-toggle" class="settings-hint-strong">Check for updates automatically on startup</label>
+            </div>
+            <input id="auto-update-toggle" type="checkbox" class="toggle-checkbox" />
+          </div>
+
+          <div id="update-progress-wrap" class="progress-track" hidden>
+            <div id="update-progress-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <p id="update-status-msg" class="settings-hint" role="status" aria-live="polite" hidden></p>
+          <p id="update-notes" class="update-notes" hidden></p>
+          <p id="update-error-msg" class="job-error" role="alert" hidden></p>
+
+          <div id="restart-confirm-box" class="confirm-box" hidden>
+            <p class="job-warning">
+              Active downloads will be interrupted and can be resumed after restart.
+            </p>
+            <div class="header-actions">
+              <button id="restart-confirm-btn" type="button" class="btn-danger">Restart anyway</button>
+              <button id="restart-cancel-btn" type="button" class="btn-secondary">Cancel</button>
+            </div>
           </div>
         </div>
 

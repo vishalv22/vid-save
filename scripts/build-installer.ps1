@@ -1,13 +1,15 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds the complete vid-save Windows per-user NSIS installer (.exe) in one command.
 
 .DESCRIPTION
-  1. Ensures verified yt-dlp and ffmpeg sidecars are present (fetches them unless -SkipFetch).
-  2. Builds vid-save-host.exe in release mode.
-  3. Stages vid-save-host.exe into apps/desktop/src-tauri/binaries/ for Tauri bundling.
-  4. Runs `npm run tauri build` in apps/desktop (does NOT run the installer).
-  5. Prints the produced installer path, file size, and SHA-256 checksum.
+  1. Reports whether TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD are set
+     (never prints their values).
+  2. Ensures verified yt-dlp and ffmpeg sidecars are present (fetches them unless -SkipFetch).
+  3. Builds vid-save-host.exe in release mode and stages it for Tauri bundling.
+  4. Runs `npm run tauri build` end to end (NOT standalone `tauri bundle`) so
+     __TAURI_BUNDLE_TYPE is properly embedded for updater support.
+  5. Reports installer path, file size, SHA-256, and whether the .sig artifact was produced.
 
 .PARAMETER SkipFetch
   Fail immediately instead of downloading if sidecar binaries are missing.
@@ -24,6 +26,16 @@ $CargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
 if ((Test-Path $CargoBin) -and ($env:Path -notlike "*$CargoBin*")) {
   $env:Path = "$CargoBin;$env:Path"
 }
+
+$HasSigningKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
+$HasSigningPass = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)
+Write-Host "Signing env vars:"
+Write-Host "  TAURI_SIGNING_PRIVATE_KEY          : $(if ($HasSigningKey) { 'SET' } else { 'NOT SET' })"
+Write-Host "  TAURI_SIGNING_PRIVATE_KEY_PASSWORD : $(if ($HasSigningPass) { 'SET' } else { 'NOT SET' })"
+if (-not $HasSigningKey) {
+  Write-Host "  (Building unsigned — updater .sig file will NOT be produced unless TAURI_SIGNING_PRIVATE_KEY is set.)"
+}
+Write-Host ""
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $BinariesDir = Join-Path $RepoRoot "apps\desktop\src-tauri\binaries"
@@ -77,7 +89,7 @@ New-Item -ItemType Directory -Path $BinariesDir -Force | Out-Null
 Copy-Item -Path $BuiltHostExe -Destination $StagedHostExe -Force
 Write-Host "Staged vid-save-host.exe -> $StagedHostExe"
 
-# 5. Build desktop app + NSIS installer
+# 5. Run full `npm run tauri build` end to end (NOT standalone `tauri bundle`)
 Write-Host "Building Tauri desktop app and NSIS installer..."
 Push-Location (Join-Path $RepoRoot "apps\desktop")
 try {
@@ -87,7 +99,7 @@ try {
   Pop-Location
 }
 
-# 6. Locate and report produced installer
+# 6. Locate and report produced installer and signature
 if (-not (Test-Path $NsisBundleDir)) {
   throw "NSIS bundle directory not found: $NsisBundleDir"
 }
@@ -98,9 +110,18 @@ if (-not $Installer) {
   throw "No NSIS *setup.exe installer found in $NsisBundleDir"
 }
 
+$SigPath = "$($Installer.FullName).sig"
+$HasSig = Test-Path $SigPath
 $Hash = (Get-FileHash -Path $Installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+
 Write-Host ""
 Write-Host "OK: Built NSIS installer"
-Write-Host "  Path    : $($Installer.FullName)"
-Write-Host "  Size    : $($Installer.Length) bytes ($([Math]::Round($Installer.Length / 1MB, 2)) MB)"
-Write-Host "  SHA-256 : $Hash"
+Write-Host "  Path      : $($Installer.FullName)"
+Write-Host "  Size      : $($Installer.Length) bytes ($([Math]::Round($Installer.Length / 1MB, 2)) MB)"
+Write-Host "  SHA-256   : $Hash"
+if ($HasSig) {
+  $SigLen = (Get-Item $SigPath).Length
+  Write-Host "  Signature : $SigPath ($SigLen bytes)"
+} else {
+  Write-Host "  Signature : NOT PRODUCED (TAURI_SIGNING_PRIVATE_KEY was not set)"
+}

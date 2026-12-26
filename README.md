@@ -2,30 +2,35 @@
 
 A Windows video downloader for common social platforms (YouTube, Instagram, Facebook) combining a lightweight Chromium extension with a native Windows desktop download manager.
 
-> **Version:** `1.0.0` (Milestone 6A — Windows `.exe` installer). Auto-updater is planned for Milestone 6B. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Version:** `1.0.0` (Milestone 6B — final milestone: auto-updater, `yt-dlp` update button, and release checklist). See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Tech Stack
 
-- **Shared core:** `crates/vid-save-core` (Rust library: URL validation, `yt-dlp`/`ffmpeg` resolution, metadata normalization, job store, settings store, control state, combined progress, stall/notification transition detection)
+- **Shared core:** `crates/vid-save-core` (Rust library: URL validation, `yt-dlp`/`ffmpeg` resolution & self-update, metadata normalization, job store, settings store, control state, combined progress, stall/notification transition detection)
 - **Native host:** `apps/native-host` (`vid-save-host.exe`, Chrome Native Messaging stdio protocol + detached `--run-job` download worker)
-- **Desktop app:** Tauri v2 (`tray-icon`, `single-instance`, `dialog`, `notification`, `opener`) + Rust backend, vanilla TypeScript + Vite frontend (no React)
+- **Desktop app:** Tauri v2 (`tray-icon`, `single-instance`, `dialog`, `notification`, `opener`, `updater`, `process`) + Rust backend, vanilla TypeScript + Vite frontend (no React)
 - **Browser extension:** Plain HTML/CSS/JavaScript, Manifest V3, no build step (pinned ID `nclphdaahecnbcgggmloenilacidajbg`)
 - **Download engine:** Bundled `yt-dlp.exe` + `ffmpeg.exe` sidecars ([Third-Party Notices](docs/THIRD_PARTY.md))
-- **Installer:** Per-user NSIS `.exe` via Tauri bundler (no administrator elevation required)
+- **Installer & updates:** Per-user NSIS `.exe` via Tauri bundler + signed Tauri updater (`latest.json` on GitHub Releases)
 
 ## Installing vid-save (End Users)
 
 1. Run `vid-save_1.0.0_x64-setup.exe`.
-   - **Windows SmartScreen note:** The installer is not code-signed yet, so Windows SmartScreen may warn on first run. Click **More info** → **Run anyway** to proceed.
+   - **Windows SmartScreen note:** The installer is not Authenticode code-signed yet, so Windows SmartScreen may warn on first run. Click **More info** → **Run anyway** to proceed.
 2. On first launch, **vid-save** shows the **Browser extension setup** guide (also available anytime under **Settings → Browser extension**):
    - Open `chrome://extensions`, `edge://extensions`, or `brave://extensions`.
-   - Enable **Developer mode**.
-   - Click **Load unpacked** and choose the bundled `extension/` folder (use **Open extension folder** or **Copy path** in the app).
+   - Enable **Developer mode**, click **Load unpacked**, and select the bundled `extension/` folder.
    - Confirm the extension ID is `nclphdaahecnbcgggmloenilacidajbg`.
+
+### Updates & `yt-dlp` Maintenance
+
+- **App updates:** **Settings → About & updates** checks `https://github.com/vishalv22/vid-save/releases/latest/download/latest.json` (requires a published GitHub release). Auto-check on startup is enabled by default and shows a subtle dot on the Settings gear when an update is available.
+- **Updating `yt-dlp`:** **Settings → yt-dlp download engine → Update yt-dlp** runs `-U` on the writable `%LOCALAPPDATA%\vid-save\native-host\yt-dlp.exe` copy only (disabled while downloads are active). Never modifies the app install directory.
+- **Extension updates:** Reload the unpacked extension from `chrome://extensions` after an app upgrade that changes `extension/`.
 
 ### What Uninstall Removes & Keeps
 
-- **Removes:** Desktop app, Start menu / desktop shortcuts, `HKCU` Native Messaging registry keys for Chrome/Edge/Brave, `%LOCALAPPDATA%\vid-save\native-host\`, `app-path.txt`, and `app.heartbeat`.
+- **Removes:** Desktop app, shortcuts, `HKCU` Native Messaging registry keys for Chrome/Edge/Brave, `%LOCALAPPDATA%\vid-save\native-host\`, `app-path.txt`, and `app.heartbeat`.
 - **Keeps:** All downloaded files, `%LOCALAPPDATA%\vid-save\jobs\`, and `%LOCALAPPDATA%\vid-save\settings.json`.
 
 ## Where Files Live
@@ -43,25 +48,20 @@ A Windows video downloader for common social platforms (YouTube, Instagram, Face
 - [Metadata Contract](docs/METADATA_CONTRACT.md)
 - [Native Messaging](docs/NATIVE_MESSAGING.md)
 - [Third-Party Components](docs/THIRD_PARTY.md)
+- [Release Checklist](docs/RELEASE.md)
 - [Roadmap](docs/ROADMAP.md)
 
 ## Building From Source (Developers)
 
 ```powershell
-# One-command installer build (fetches missing sidecars, builds release host, stages, builds NSIS .exe)
-pwsh -ExecutionPolicy Bypass -File scripts/build-installer.ps1
-
-# Regenerate app & extension icons
-node scripts/generate-extension-icons.mjs
-node scripts/generate-app-icons.mjs
-
-# Dev native host install / uninstall
-pwsh -ExecutionPolicy Bypass -File scripts/install-native-host.ps1
-pwsh -ExecutionPolicy Bypass -File scripts/uninstall-native-host.ps1
+# Build installer (unsigned unless TAURI_SIGNING_PRIVATE_KEY is set)
+pwsh -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -SkipFetch
 
 # Tests
 cargo test -p vid-save-core -p vid-save-host
 cargo check -p vid-save
 cd apps/desktop && npm run build
 node --test extension/popup-logic.test.mjs
+node --test apps/desktop/src/updater-logic.test.mjs
+node --test scripts/make-latest-json.test.mjs
 ```

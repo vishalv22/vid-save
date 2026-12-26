@@ -4,6 +4,14 @@ import {
   isPermissionGranted,
   requestPermission,
 } from "@tauri-apps/plugin-notification";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import {
+  hasActiveDownloadJobs,
+  initialUpdateState,
+  transitionUpdateState,
+  type UpdateState,
+} from "./updater-logic.js";
 
 type JobStatus =
   | "queued"
@@ -42,6 +50,21 @@ interface Settings {
   notifications_enabled: boolean;
   minimize_to_tray: boolean;
   extension_guide_dismissed: boolean;
+  auto_check_updates: boolean;
+}
+
+interface YtDlpInfo {
+  path: string;
+  exists: boolean;
+  version: string | null;
+  error: string | null;
+}
+
+interface YtDlpUpdateResult {
+  old_version: string;
+  new_version: string;
+  updated: boolean;
+  message: string;
 }
 
 interface ExtensionSetupInfo {
@@ -186,15 +209,39 @@ window.addEventListener("DOMContentLoaded", () => {
   const settingsExtDir = document.getElementById("settings-ext-dir") as HTMLInputElement;
   const settingsOpenExtBtn = document.getElementById("settings-open-ext-btn") as HTMLButtonElement;
   const settingsCopyExtBtn = document.getElementById("settings-copy-ext-btn") as HTMLButtonElement;
+  const updateDot = document.getElementById("update-dot") as HTMLSpanElement;
+
+  const ytdlpVersionText = document.getElementById("ytdlp-version-text") as HTMLParagraphElement;
+  const updateYtdlpBtn = document.getElementById("update-ytdlp-btn") as HTMLButtonElement;
+  const ytdlpStatusMsg = document.getElementById("ytdlp-status-msg") as HTMLParagraphElement;
+  const ytdlpErrorMsg = document.getElementById("ytdlp-error-msg") as HTMLParagraphElement;
+
+  const aboutVersionText = document.getElementById("about-version-text") as HTMLParagraphElement;
+  const checkUpdatesBtn = document.getElementById("check-updates-btn") as HTMLButtonElement;
+  const installUpdateBtn = document.getElementById("install-update-btn") as HTMLButtonElement;
+  const restartUpdateBtn = document.getElementById("restart-update-btn") as HTMLButtonElement;
+  const autoUpdateToggle = document.getElementById("auto-update-toggle") as HTMLInputElement;
+  const updateProgressWrap = document.getElementById("update-progress-wrap") as HTMLDivElement;
+  const updateProgressFill = document.getElementById("update-progress-fill") as HTMLDivElement;
+  const updateStatusMsg = document.getElementById("update-status-msg") as HTMLParagraphElement;
+  const updateNotes = document.getElementById("update-notes") as HTMLParagraphElement;
+  const updateErrorMsg = document.getElementById("update-error-msg") as HTMLParagraphElement;
+  const restartConfirmBox = document.getElementById("restart-confirm-box") as HTMLDivElement;
+  const restartConfirmBtn = document.getElementById("restart-confirm-btn") as HTMLButtonElement;
+  const restartCancelBtn = document.getElementById("restart-cancel-btn") as HTMLButtonElement;
 
   let latestJobs: DownloadJob[] = [];
   let appInfo: AppInfo | null = null;
   let extInfo: ExtensionSetupInfo | null = null;
+  let isUpdatingYtdlp = false;
+  let updateState: UpdateState = initialUpdateState();
+  let pendingUpdateHandle: Update | null = null;
   let currentSettings: Settings = {
     download_dir: "",
     notifications_enabled: true,
     minimize_to_tray: true,
     extension_guide_dismissed: false,
+    auto_check_updates: true,
   };
 
   function showSavedFeedback() {
@@ -246,6 +293,129 @@ window.addEventListener("DOMContentLoaded", () => {
     downloadDirInput.value = settings.download_dir;
     notificationsToggle.checked = settings.notifications_enabled;
     trayToggle.checked = settings.minimize_to_tray;
+    autoUpdateToggle.checked = settings.auto_check_updates;
+  }
+
+  function renderUpdateState() {
+    const s = updateState;
+    updateDot.hidden = s.status !== "available" && s.status !== "ready";
+    checkUpdatesBtn.disabled = s.status === "checking" || s.status === "downloading";
+    installUpdateBtn.hidden = s.status !== "available";
+    restartUpdateBtn.hidden = s.status !== "ready";
+    updateProgressWrap.hidden = s.status !== "downloading";
+    updateProgressFill.style.width = `${s.progressPercent}%`;
+
+    if (s.status !== "ready") {
+      restartConfirmBox.hidden = true;
+    }
+
+    updateNotes.hidden = !s.notes;
+    updateNotes.textContent = s.notes ?? "";
+
+    if (s.status === "error") {
+      updateStatusMsg.hidden = true;
+      updateErrorMsg.textContent = s.error ?? "Update failed.";
+      updateErrorMsg.hidden = false;
+      return;
+    }
+
+    updateErrorMsg.hidden = true;
+    switch (s.status) {
+      case "idle":
+        updateStatusMsg.hidden = true;
+        break;
+      case "checking":
+        updateStatusMsg.textContent = "Checking for updates…";
+        updateStatusMsg.hidden = false;
+        break;
+      case "up_to_date":
+        updateStatusMsg.textContent = `You're up to date${appInfo ? ` (v${appInfo.version})` : ""}.`;
+        updateStatusMsg.hidden = false;
+        break;
+      case "available":
+        updateStatusMsg.textContent = `Update available: v${s.version ?? "new"}.`;
+        updateStatusMsg.hidden = false;
+        break;
+      case "downloading":
+        updateStatusMsg.textContent = `Downloading update… ${s.progressPercent.toFixed(0)}%`;
+        updateStatusMsg.hidden = false;
+        break;
+      case "ready":
+        updateStatusMsg.textContent = `Update v${s.version ?? ""} is ready. Restart to finish installing.`;
+        updateStatusMsg.hidden = false;
+        break;
+    }
+  }
+
+  async function runUpdateCheck(silentOnError: boolean) {
+    if (updateState.status === "checking" || updateState.status === "downloading") {
+      return;
+    }
+    updateState = transitionUpdateState(updateState, { type: "CHECK_START" });
+    if (!silentOnError) {
+      renderUpdateState();
+    }
+
+    try {
+      const result = await check();
+      if (result) {
+        pendingUpdateHandle = result;
+        updateState = transitionUpdateState(updateState, {
+          type: "CHECK_AVAILABLE",
+          version: result.version,
+          notes: result.body ?? null,
+        });
+      } else {
+        pendingUpdateHandle = null;
+        updateState = transitionUpdateState(updateState, { type: "CHECK_NONE" });
+      }
+      renderUpdateState();
+    } catch (err) {
+      pendingUpdateHandle = null;
+      if (silentOnError) {
+        // Silent startup check stays unobtrusive if offline or feed isn't published yet.
+        updateState = initialUpdateState();
+      } else {
+        updateState = transitionUpdateState(updateState, {
+          type: "CHECK_ERROR",
+          error: err,
+        });
+      }
+      renderUpdateState();
+    }
+  }
+
+  async function refreshYtdlpInfo() {
+    try {
+      const info = await invoke<YtDlpInfo>("get_ytdlp_info");
+      if (info.version) {
+        ytdlpVersionText.textContent = `Installed version: ${info.version} (native-host copy)`;
+      } else {
+        ytdlpVersionText.textContent = info.error ?? "yt-dlp version unavailable.";
+      }
+      updateYtdlpBtn.disabled =
+        isUpdatingYtdlp || !info.exists || hasActiveDownloadJobs(latestJobs);
+    } catch (err) {
+      ytdlpVersionText.textContent =
+        typeof err === "string" ? err : "Could not check yt-dlp version.";
+      updateYtdlpBtn.disabled = true;
+    }
+  }
+
+  function syncYtdlpButtonState() {
+    if (isUpdatingYtdlp) {
+      updateYtdlpBtn.disabled = true;
+      return;
+    }
+    if (hasActiveDownloadJobs(latestJobs)) {
+      updateYtdlpBtn.disabled = true;
+      updateYtdlpBtn.title = "Pause or finish active downloads before updating yt-dlp.";
+    } else {
+      updateYtdlpBtn.title = "";
+      if (ytdlpVersionText.textContent?.startsWith("Installed version:")) {
+        updateYtdlpBtn.disabled = false;
+      }
+    }
   }
 
   async function persistSettings(next: Settings): Promise<boolean> {
@@ -264,6 +434,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       appInfo = await invoke<AppInfo>("get_app_info");
       footerText.textContent = `${appInfo.name} v${appInfo.version} • ${appInfo.third_party_summary}`;
+      aboutVersionText.textContent = `${appInfo.name} v${appInfo.version}`;
     } catch {
       footerText.textContent = "vid-save";
     }
@@ -287,6 +458,11 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     await refreshNotificationStatus();
+    await refreshYtdlpInfo();
+    renderUpdateState();
+    if (currentSettings.auto_check_updates) {
+      void runUpdateCheck(true);
+    }
   }
 
   async function openExtensionFolder() {
@@ -342,6 +518,7 @@ window.addEventListener("DOMContentLoaded", () => {
       showSettings || !latestJobs.some((j) => j.status === "completed");
     if (showSettings) {
       void refreshNotificationStatus();
+      void refreshYtdlpInfo();
     }
   }
 
@@ -410,6 +587,94 @@ window.addEventListener("DOMContentLoaded", () => {
       ...currentSettings,
       minimize_to_tray: trayToggle.checked,
     });
+  });
+
+  autoUpdateToggle.addEventListener("change", () => {
+    void persistSettings({
+      ...currentSettings,
+      auto_check_updates: autoUpdateToggle.checked,
+    });
+  });
+
+  updateYtdlpBtn.addEventListener("click", async () => {
+    if (isUpdatingYtdlp) return;
+    isUpdatingYtdlp = true;
+    updateYtdlpBtn.disabled = true;
+    updateYtdlpBtn.textContent = "Updating…";
+    ytdlpStatusMsg.hidden = true;
+    ytdlpErrorMsg.hidden = true;
+    try {
+      const result = await invoke<YtDlpUpdateResult>("update_ytdlp");
+      ytdlpStatusMsg.textContent = result.message;
+      ytdlpStatusMsg.hidden = false;
+      ytdlpVersionText.textContent = `Installed version: ${result.new_version} (native-host copy)`;
+    } catch (err) {
+      ytdlpErrorMsg.textContent = typeof err === "string" ? err : String(err);
+      ytdlpErrorMsg.hidden = false;
+    } finally {
+      isUpdatingYtdlp = false;
+      updateYtdlpBtn.textContent = "Update yt-dlp";
+      await refreshYtdlpInfo();
+    }
+  });
+
+  checkUpdatesBtn.addEventListener("click", () => {
+    void runUpdateCheck(false);
+  });
+
+  installUpdateBtn.addEventListener("click", async () => {
+    if (!pendingUpdateHandle) return;
+    updateState = transitionUpdateState(updateState, { type: "DOWNLOAD_START" });
+    renderUpdateState();
+
+    let downloaded = 0;
+    let contentLength = 0;
+    try {
+      await pendingUpdateHandle.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          contentLength = event.data.contentLength ?? 0;
+          downloaded = 0;
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (contentLength > 0) {
+            const pct = (downloaded / contentLength) * 100;
+            updateState = transitionUpdateState(updateState, {
+              type: "DOWNLOAD_PROGRESS",
+              percent: pct,
+            });
+            renderUpdateState();
+          }
+        } else if (event.event === "Finished") {
+          updateState = transitionUpdateState(updateState, { type: "DOWNLOAD_DONE" });
+          renderUpdateState();
+        }
+      });
+      updateState = transitionUpdateState(updateState, { type: "DOWNLOAD_DONE" });
+      renderUpdateState();
+    } catch (err) {
+      updateState = transitionUpdateState(updateState, {
+        type: "DOWNLOAD_ERROR",
+        error: err,
+      });
+      renderUpdateState();
+    }
+  });
+
+  restartUpdateBtn.addEventListener("click", async () => {
+    if (hasActiveDownloadJobs(latestJobs)) {
+      restartConfirmBox.hidden = false;
+      return;
+    }
+    await relaunch();
+  });
+
+  restartConfirmBtn.addEventListener("click", async () => {
+    restartConfirmBox.hidden = true;
+    await relaunch();
+  });
+
+  restartCancelBtn.addEventListener("click", () => {
+    restartConfirmBox.hidden = true;
   });
 
   async function runJobAction(jobId: string, command: string) {
@@ -651,6 +916,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function renderJobs(jobs: DownloadJob[]) {
     latestJobs = jobs;
+    syncYtdlpButtonState();
     const hasCompleted = jobs.some((j) => j.status === "completed");
     clearCompletedBtn.hidden = showingSettings || !hasCompleted;
     emptyState.hidden = jobs.length > 0;

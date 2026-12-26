@@ -12,12 +12,13 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 use vid_save_core::{
-    DownloadJob, JobStatus, Settings, allowed_download_dirs, can_cancel, can_delete_file,
-    can_pause, can_remove, can_resume, delete_file_inside_allowed_dirs, delete_job,
-    detect_terminal_transitions, downloads_dir, heartbeat_path, kill_process_tree, load_job,
-    load_settings, now_millis, recover_stale_jobs, remove_heartbeat_at, resolve_host_exe_path,
-    save_job, save_settings, seed_status_tracker, settings_path, validate_download_dir,
-    write_app_path, write_heartbeat,
+    DownloadJob, JobStatus, Settings, YtDlpInfo, YtDlpUpdateResult, allowed_download_dirs,
+    can_cancel, can_delete_file, can_pause, can_remove, can_resume,
+    delete_file_inside_allowed_dirs, delete_job, detect_terminal_transitions, downloads_dir,
+    heartbeat_path, inspect_native_host_ytdlp, kill_process_tree, load_job, load_settings,
+    native_host_ytdlp_path, now_millis, recover_stale_jobs, remove_heartbeat_at,
+    resolve_host_exe_path, save_job, save_settings, seed_status_tracker, settings_path,
+    update_ytdlp_binary, validate_download_dir, write_app_path, write_heartbeat,
 };
 
 const PINNED_EXTENSION_ID: &str = "nclphdaahecnbcgggmloenilacidajbg";
@@ -332,6 +333,37 @@ fn clear_completed_jobs() -> Result<usize, String> {
     Ok(removed)
 }
 
+#[tauri::command]
+async fn get_ytdlp_info() -> Result<YtDlpInfo, String> {
+    tauri::async_runtime::spawn_blocking(inspect_native_host_ytdlp)
+        .await
+        .map_err(|e| format!("Failed to inspect yt-dlp: {e}"))
+}
+
+/// Self-updates ONLY the writable native-host yt-dlp.exe copy (`%LOCALAPPDATA%\vid-save\native-host\yt-dlp.exe`).
+/// Never touches the copy inside the app install directory.
+#[tauri::command]
+async fn update_ytdlp() -> Result<YtDlpUpdateResult, String> {
+    let jobs = recover_stale_jobs().unwrap_or_default();
+    let has_active = jobs.iter().any(|j| {
+        matches!(
+            j.status,
+            JobStatus::Queued | JobStatus::Downloading | JobStatus::Merging
+        )
+    });
+    if has_active {
+        return Err(
+            "Cannot update yt-dlp while downloads are active. Pause or wait for them to finish."
+                .to_string(),
+        );
+    }
+
+    let path = native_host_ytdlp_path()?;
+    tauri::async_runtime::spawn_blocking(move || update_ytdlp_binary(&path))
+        .await
+        .map_err(|e| format!("yt-dlp update task failed: {e}"))?
+}
+
 /// Runs the background heartbeat writer (every 2s) and terminal-state notification
 /// watcher (every 1s).
 ///
@@ -444,6 +476,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_process::init())
+        // Live update checks hit https://github.com/vishalv22/vid-save/releases/latest/download/latest.json
+        // (configured in tauri.conf.json). That GitHub repo/release must exist before updates work live.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // Record exact exe path so the native host can relaunch this app on downloads.
             if let Ok(exe_path) = std::env::current_exe() {
@@ -479,7 +515,9 @@ pub fn run() {
             resume_job,
             remove_job,
             delete_job_file,
-            clear_completed_jobs
+            clear_completed_jobs,
+            get_ytdlp_info,
+            update_ytdlp
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
