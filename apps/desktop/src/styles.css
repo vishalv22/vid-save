@@ -41,58 +41,31 @@ body {
   overflow: hidden;
 }
 
-/* App shell */
+/* App shell (native Windows title bar only; no custom topbar) */
 .shell {
   height: 100vh;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   background: var(--bg);
-}
-
-.topbar {
-  height: 46px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  padding: 0 16px;
-  background: var(--chrome-bg);
-  border-bottom: 1px solid var(--divider);
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.brand-logo {
-  display: block;
-  border-radius: 5px;
-  flex-shrink: 0;
-}
-
-.brand-name {
-  font-size: 14.5px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  color: var(--text);
-}
-
-.shell-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
 }
 
 /* Sidebar */
 .sidebar {
   width: 200px;
+  height: 100%;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   padding: 12px 10px;
   background: var(--chrome-bg);
   border-right: 1px solid var(--divider);
+}
+
+.sidebar-nav {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .nav-group {

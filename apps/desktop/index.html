@@ -10,15 +10,8 @@
 
   <body>
     <div class="shell">
-      <header class="topbar">
-        <div class="brand">
-          <img src="/vid-save-logo.png" alt="" class="brand-logo" width="22" height="22" />
-          <span class="brand-name">vid-save</span>
-        </div>
-      </header>
-
-      <div class="shell-body">
-        <nav class="sidebar" aria-label="Main navigation">
+      <aside class="sidebar">
+        <nav class="sidebar-nav" aria-label="Main navigation">
           <div class="nav-group">
             <button
               id="nav-home-btn"
@@ -90,8 +83,9 @@
             </button>
           </div>
         </nav>
+      </aside>
 
-        <main id="main-area" class="main-area">
+      <main id="main-area" class="main-area">
           <div class="main-inner">
             <p id="error-banner" class="error-banner" role="alert" hidden></p>
 
@@ -548,8 +542,7 @@
               </div>
             </section>
           </div>
-        </main>
-      </div>
+      </main>
     </div>
   </body>
 </html>
