@@ -415,8 +415,9 @@ pub fn normalize_ytdlp_json(raw_json: &str) -> Result<VideoInfo, String> {
         }
     }
 
-    let audio_options = build_audio_options(raw_audios);
-    let video_options = build_video_options(raw_videos, &audio_options);
+    let all_audio_options = build_audio_options(raw_audios);
+    let video_options = build_video_options(raw_videos, &all_audio_options);
+    let audio_options = bucket_audio_options(all_audio_options);
 
     Ok(VideoInfo {
         id,
@@ -608,6 +609,80 @@ fn build_audio_options(candidates: Vec<RawAudioCandidate>) -> Vec<AudioOption> {
             }
         })
         .collect()
+}
+
+const AUDIO_TARGET_BITRATES: [u32; 5] = [320, 192, 128, 96, 64];
+const M4A_PREFERENCE_TOLERANCE_KBPS: u32 = 8;
+
+/// Buckets deduplicated audio options into at most 5 general sizes targeting
+/// roughly 320, 192, 128, 96, and 64 kbps. Within each bucket, prefers M4A
+/// over other containers when bitrates are close to the nearest candidate.
+fn bucket_audio_options(options: Vec<AudioOption>) -> Vec<AudioOption> {
+    if options.is_empty() {
+        return options;
+    }
+
+    let mut buckets: [Vec<AudioOption>; 5] = Default::default();
+    for opt in options {
+        let best_idx = AUDIO_TARGET_BITRATES
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, target)| opt.bitrate_kbps.abs_diff(**target))
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        buckets[best_idx].push(opt);
+    }
+
+    let mut selected: Vec<AudioOption> = Vec::with_capacity(AUDIO_TARGET_BITRATES.len());
+    for (idx, bucket) in buckets.into_iter().enumerate() {
+        if bucket.is_empty() {
+            continue;
+        }
+        let target = AUDIO_TARGET_BITRATES[idx];
+        let min_diff = bucket
+            .iter()
+            .map(|a| a.bitrate_kbps.abs_diff(target))
+            .min()
+            .unwrap_or(0);
+        let threshold = min_diff.saturating_add(M4A_PREFERENCE_TOLERANCE_KBPS);
+
+        let mut close: Vec<AudioOption> = bucket
+            .into_iter()
+            .filter(|a| a.bitrate_kbps.abs_diff(target) <= threshold)
+            .collect();
+
+        close.sort_by(|a, b| {
+            (a.container != "m4a")
+                .cmp(&(b.container != "m4a"))
+                .then_with(|| a.bitrate_kbps.abs_diff(target).cmp(&b.bitrate_kbps.abs_diff(target)))
+                .then_with(|| audio_container_rank(&a.container).cmp(&audio_container_rank(&b.container)))
+                .then_with(|| b.size_bytes.is_some().cmp(&a.size_bytes.is_some()))
+                .then_with(|| {
+                    (b.size_bytes.is_some() && !b.size_is_estimate)
+                        .cmp(&(a.size_bytes.is_some() && !a.size_is_estimate))
+                })
+                .then_with(|| b.size_bytes.unwrap_or(0).cmp(&a.size_bytes.unwrap_or(0)))
+                .then_with(|| a.format_id.cmp(&b.format_id))
+        });
+
+        if let Some(winner) = close.into_iter().next() {
+            selected.push(winner);
+        }
+    }
+
+    selected.sort_by(|a, b| {
+        b.bitrate_kbps
+            .cmp(&a.bitrate_kbps)
+            .then_with(|| audio_container_rank(&a.container).cmp(&audio_container_rank(&b.container)))
+            .then_with(|| b.size_bytes.unwrap_or(0).cmp(&a.size_bytes.unwrap_or(0)))
+            .then_with(|| a.format_id.cmp(&b.format_id))
+    });
+
+    for (idx, opt) in selected.iter_mut().enumerate() {
+        opt.is_default = idx == 0;
+    }
+
+    selected
 }
 
 fn is_better_audio(cand: &RawAudioCandidate, existing: &RawAudioCandidate) -> bool {
@@ -811,30 +886,135 @@ mod tests {
     #[test]
     fn normalize_audio_options_sorted_deduped_and_prefers_m4a() {
         let info = normalize_ytdlp_json(SAMPLE_FIXTURE).expect("fixture should normalize");
-        // Two 128 kbps m4a formats in fixture must deduplicate, keeping the exact-size one (140).
-        // 160 kbps webm is higher bitrate than 128 kbps, so 160 kbps WebM is first;
-        // between equal 128 kbps m4a and 128 kbps webm, m4a comes before webm.
+        // Two 128 kbps m4a formats deduplicate keeping exact-size 140.
+        // In bucketing: 160 kbps WebM maps to the 192 target (tie with 128 -> higher target);
+        // 128 kbps M4A and 128 kbps WebM both map to 128, and M4A wins.
         let labels: Vec<&str> = info.audio_options.iter().map(|a| a.label.as_str()).collect();
-        assert_eq!(labels, vec!["160 kbps WebM", "128 kbps M4A", "128 kbps WebM"]);
+        assert_eq!(labels, vec!["160 kbps WebM", "128 kbps M4A"]);
 
         assert!(info.audio_options[0].is_default);
         assert!(!info.audio_options[1].is_default);
-        assert!(!info.audio_options[2].is_default);
 
         // 160 kbps WebM uses filesize_approx -> estimate = true
         assert_eq!(info.audio_options[0].format_id, "251");
         assert_eq!(info.audio_options[0].size_bytes, Some(2_000_000));
         assert!(info.audio_options[0].size_is_estimate);
 
-        // 128 kbps M4A kept format_id 140 (exact size) over 140-approx
+        // 128 kbps M4A kept format_id 140 (exact size) over 140-approx and 250 WebM
         assert_eq!(info.audio_options[1].format_id, "140");
         assert_eq!(info.audio_options[1].size_bytes, Some(1_600_000));
         assert!(!info.audio_options[1].size_is_estimate);
+    }
 
-        // 128 kbps WebM has no size at all -> null, not estimate
-        assert_eq!(info.audio_options[2].format_id, "250");
-        assert_eq!(info.audio_options[2].size_bytes, None);
-        assert!(!info.audio_options[2].size_is_estimate);
+    fn make_audio(id: &str, bitrate_kbps: u32, container: &str, size_bytes: Option<u64>) -> AudioOption {
+        AudioOption {
+            format_id: id.to_string(),
+            label: format!("{} kbps {}", bitrate_kbps, display_container(container)),
+            bitrate_kbps,
+            container: container.to_string(),
+            size_bytes,
+            size_is_estimate: false,
+            is_default: false,
+        }
+    }
+
+    #[test]
+    fn bucket_audio_reduces_many_formats_to_max_five_nearest_targets() {
+        let many = vec![
+            make_audio("a384", 384, "m4a", Some(30_000_000)),
+            make_audio("a320", 320, "webm", Some(25_000_000)),
+            make_audio("a310", 310, "webm", Some(24_000_000)),
+            make_audio("a256", 256, "m4a", Some(20_000_000)),
+            make_audio("a195", 195, "m4a", Some(15_000_000)),
+            make_audio("a165", 165, "webm", Some(13_000_000)),
+            make_audio("a135", 135, "webm", Some(10_500_000)),
+            make_audio("a128", 128, "webm", Some(10_000_000)),
+            make_audio("a98", 98, "webm", Some(7_800_000)),
+            make_audio("a90", 90, "webm", Some(7_200_000)),
+            make_audio("a65", 65, "webm", Some(5_200_000)),
+            make_audio("a48", 48, "m4a", Some(3_800_000)),
+        ];
+        let bucketed = bucket_audio_options(many);
+        assert_eq!(bucketed.len(), 5);
+        let ids: Vec<&str> = bucketed.iter().map(|a| a.format_id.as_str()).collect();
+        assert_eq!(ids, vec!["a320", "a195", "a128", "a98", "a65"]);
+        assert_eq!(bucketed.iter().filter(|a| a.is_default).count(), 1);
+        assert!(bucketed[0].is_default);
+    }
+
+    #[test]
+    fn bucket_audio_prefers_m4a_when_close_but_not_when_far() {
+        let formats = vec![
+            make_audio("w128", 128, "webm", Some(10_000_000)),
+            make_audio("m132", 132, "m4a", Some(10_300_000)),
+            make_audio("w65", 65, "webm", Some(5_200_000)),
+            make_audio("m49", 49, "m4a", Some(3_800_000)),
+        ];
+        let bucketed = bucket_audio_options(formats);
+        let ids: Vec<&str> = bucketed.iter().map(|a| a.format_id.as_str()).collect();
+        // 132 m4a (diff 4) is within 8 kbps of 128 webm (diff 0) -> M4A wins.
+        // 49 m4a (diff 15) is more than 8 kbps worse than 65 webm (diff 1) -> WebM wins.
+        assert_eq!(ids, vec!["m132", "w65"]);
+    }
+
+    #[test]
+    fn bucket_audio_returns_what_exists_when_fewer_formats() {
+        let two = vec![
+            make_audio("m192", 192, "m4a", Some(15_000_000)),
+            make_audio("w64", 64, "webm", Some(5_000_000)),
+        ];
+        let bucketed = bucket_audio_options(two);
+        let ids: Vec<&str> = bucketed.iter().map(|a| a.format_id.as_str()).collect();
+        assert_eq!(ids, vec!["m192", "w64"]);
+        assert!(bucketed[0].is_default);
+        assert!(!bucketed[1].is_default);
+
+        assert!(bucket_audio_options(vec![]).is_empty());
+    }
+
+    #[test]
+    fn video_audio_pairing_still_uses_unbucketed_m4a() {
+        let json = r#"{
+            "id": "pair1",
+            "title": "Pairing Test",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "tbr": 4000,
+                    "filesize": 40000000
+                },
+                {
+                    "format_id": "250",
+                    "ext": "webm",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "abr": 65,
+                    "filesize": 5000000
+                },
+                {
+                    "format_id": "139",
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a",
+                    "abr": 49,
+                    "filesize": 3800000
+                }
+            ]
+        }"#;
+        let info = normalize_ytdlp_json(json).expect("should normalize");
+        // Audio options bucket drops 49 m4a in favor of closer 65 webm
+        assert_eq!(info.audio_options.len(), 1);
+        assert_eq!(info.audio_options[0].format_id, "250");
+        // Video option pairing still picks 139 m4a for mp4 compatibility
+        assert_eq!(info.video_options.len(), 1);
+        assert_eq!(info.video_options[0].audio_format_id.as_deref(), Some("139"));
+        assert_eq!(info.video_options[0].size_bytes, Some(43_800_000));
+        assert!(info.video_options[0].size_is_estimate);
     }
 
     #[test]

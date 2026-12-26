@@ -9,6 +9,9 @@ import {
   formatDuration,
   formatSize,
   getDefaultOptionIndex,
+  getNextModeForKey,
+  getOptionDisplayParts,
+  getOptionIndexForKey,
   getOptionsForMode,
   isSupportedPageUrl,
   mapFetchError,
@@ -164,35 +167,175 @@ test("mapFetchError maps every required failure category to friendly text", () =
   });
 });
 
-test("formatBytes handles B, KB, MB, GB", () => {
+test("formatBytes handles B, KB, MB (1 decimal), and GB above 1024 MB", () => {
+  const MB = 1024 * 1024;
+  const GB = MB * 1024;
+
   assert.equal(formatBytes(512), "512 B");
-  assert.equal(formatBytes(1500), "1.5 KB");
-  assert.equal(formatBytes(125000), "125 KB");
-  assert.equal(formatBytes(15000000), "15.0 MB");
-  assert.equal(formatBytes(732311706), "732 MB");
-  assert.equal(formatBytes(2450000000), "2.5 GB");
+  assert.equal(formatBytes(1536), "1.5 KB");
+  assert.equal(formatBytes(128 * 1024), "128 KB");
+  assert.equal(formatBytes(64.2 * MB), "64.2 MB");
+  assert.equal(formatBytes(960.2 * MB), "960.2 MB");
+  assert.equal(formatBytes(1024 * MB), "1024.0 MB");
+  assert.equal(formatBytes(1024 * MB + 1024), "1.0 GB");
+  assert.equal(formatBytes(2.45 * GB), "2.5 GB");
 });
 
 test("formatSize handles exact, estimate, and null values", () => {
-  assert.equal(formatSize(732311706, true), "~732 MB");
-  assert.equal(formatSize(15000000, false), "15.0 MB");
+  const MB = 1024 * 1024;
+  assert.equal(formatSize(960.2 * MB, true), "~960.2 MB");
+  assert.equal(formatSize(64.2 * MB, false), "64.2 MB");
   assert.equal(formatSize(null, false), "size unknown");
   assert.equal(formatSize(undefined, false), "size unknown");
 });
 
 test("buildDownloadLabel formats exact, estimate, and unknown sizes", () => {
+  const MB = 1024 * 1024;
   assert.equal(
-    buildDownloadLabel({ size_bytes: 732311706, size_is_estimate: true }),
-    "Download • ~732 MB"
+    buildDownloadLabel({ size_bytes: 960.2 * MB, size_is_estimate: true }),
+    "Download • ~960.2 MB"
   );
   assert.equal(
-    buildDownloadLabel({ size_bytes: 64200000, size_is_estimate: false }),
+    buildDownloadLabel({ size_bytes: 64.2 * MB, size_is_estimate: false }),
     "Download • 64.2 MB"
   );
   assert.equal(
     buildDownloadLabel({ size_bytes: null, size_is_estimate: false }),
     "Download • size unknown"
   );
+});
+
+test("getOptionDisplayParts derives video/audio labels and chips from structured fields", () => {
+  const MB = 1024 * 1024;
+
+  assert.deepEqual(
+    getOptionDisplayParts(
+      {
+        height: 2160,
+        fps: 60,
+        container: "mp4",
+        size_bytes: 960.2 * MB,
+        size_is_estimate: true,
+        label: "ignored legacy label",
+      },
+      "video"
+    ),
+    {
+      label: "2160p",
+      chips: [
+        { text: "4K", kind: "res" },
+        { text: "60fps", kind: "fps" },
+        { text: ".mp4", kind: "ext" },
+      ],
+      sizeText: "~960.2 MB",
+    }
+  );
+
+  assert.deepEqual(
+    getOptionDisplayParts(
+      {
+        height: 1440,
+        fps: 30,
+        container: "WebM",
+        size_bytes: 64.2 * MB,
+        size_is_estimate: false,
+      },
+      "video"
+    ),
+    {
+      label: "1440p",
+      chips: [
+        { text: "2K", kind: "res" },
+        { text: ".webm", kind: "ext" },
+      ],
+      sizeText: "64.2 MB",
+    }
+  );
+
+  assert.deepEqual(
+    getOptionDisplayParts(
+      {
+        height: 1080,
+        fps: 60,
+        container: "mp4",
+        size_bytes: null,
+        size_is_estimate: false,
+      },
+      "video"
+    ),
+    {
+      label: "1080p",
+      chips: [
+        { text: "60fps", kind: "fps" },
+        { text: ".mp4", kind: "ext" },
+      ],
+      sizeText: "size unknown",
+    }
+  );
+
+  assert.deepEqual(
+    getOptionDisplayParts(
+      {
+        height: 480,
+        fps: null,
+        container: "mp4",
+        size_bytes: 12.4 * MB,
+        size_is_estimate: false,
+      },
+      "video"
+    ),
+    {
+      label: "480p",
+      chips: [{ text: ".mp4", kind: "ext" }],
+      sizeText: "12.4 MB",
+    }
+  );
+
+  assert.deepEqual(
+    getOptionDisplayParts(
+      {
+        bitrate_kbps: 129,
+        container: "m4a",
+        size_bytes: 9.8 * MB,
+        size_is_estimate: false,
+      },
+      "audio"
+    ),
+    {
+      label: "129 kbps",
+      chips: [{ text: ".m4a", kind: "ext" }],
+      sizeText: "9.8 MB",
+    }
+  );
+
+  assert.deepEqual(
+    getOptionDisplayParts({ bitrate_kbps: 0, container: "unknown", size_bytes: null }, "audio"),
+    {
+      label: "Audio",
+      chips: [],
+      sizeText: "size unknown",
+    }
+  );
+});
+
+test("segmented selector and dropdown keyboard helpers handle navigation cleanly", () => {
+  assert.equal(getNextModeForKey("video", "ArrowRight"), "audio");
+  assert.equal(getNextModeForKey("audio", "ArrowLeft"), "video");
+  assert.equal(getNextModeForKey("video", "ArrowDown"), "audio");
+  assert.equal(getNextModeForKey("audio", "ArrowUp"), "video");
+  assert.equal(getNextModeForKey("audio", "Home"), "video");
+  assert.equal(getNextModeForKey("video", "End"), "audio");
+  assert.equal(getNextModeForKey("video", "Enter"), null);
+
+  assert.equal(getOptionIndexForKey(0, 0, "ArrowDown"), -1);
+  assert.equal(getOptionIndexForKey(-1, 4, "ArrowDown"), 0);
+  assert.equal(getOptionIndexForKey(-1, 4, "ArrowUp"), 3);
+  assert.equal(getOptionIndexForKey(0, 4, "ArrowUp"), 0);
+  assert.equal(getOptionIndexForKey(1, 4, "ArrowDown"), 2);
+  assert.equal(getOptionIndexForKey(3, 4, "ArrowDown"), 3);
+  assert.equal(getOptionIndexForKey(2, 4, "Home"), 0);
+  assert.equal(getOptionIndexForKey(1, 4, "End"), 3);
+  assert.equal(getOptionIndexForKey(1, 4, "Escape"), null);
 });
 
 test("mode switching selects matching options and default index", () => {

@@ -14,7 +14,7 @@ This document defines the normalized JSON contract returned by the Rust Tauri co
 | `webpage_url` | `string` | Canonical video webpage URL. |
 | `extractor` | `string \| null` | Source extractor name (e.g., `"Youtube"`). |
 | `video_options` | `VideoOption[]` | Usable video qualities, sorted best-first, deduplicated by `height + fps + container`. |
-| `audio_options` | `AudioOption[]` | Usable audio-only qualities, sorted best-first, deduplicated by `bitrate_kbps + container`. |
+| `audio_options` | `AudioOption[]` | Usable audio-only qualities, bucketed to at most 5 general sizes near `320`, `192`, `128`, `96`, and `64` kbps, sorted best-first, with no duplicates. |
 
 ## `VideoOption`
 
@@ -50,7 +50,9 @@ This document defines the normalized JSON contract returned by the Rust Tauri co
 - **MP4 preference over WebM:** When both `mp4` and `webm` exist at the same `height + fps`, only `mp4` is kept. `webm` is kept only when no `mp4` exists at that quality.
 - **Minimum resolution filter:** Video options below `360p` are hidden whenever at least one option at `360p` or higher exists.
 - **Windows compatibility preference:** On equal quality ties, video prefers `mp4` > `mov` > `mkv` > `webm` > other, and audio prefers `m4a` > `mp3` > `mp4` > `aac` > `ogg` > `opus` > `webm` > other.
-- **Audio pairing:** Video-only formats pair with the best compatible audio format (`mp4`/`mov` → prefer `m4a`/`mp4`/`aac`; `webm` → prefer `webm`/`opus`/`ogg`; fallback to best overall audio).
+- **Audio bucketing (max 5 options):** After deduplicating audio-only formats by `bitrate_kbps + container`, options are assigned to their nearest target bucket in `[320, 192, 128, 96, 64]` kbps (ties go to the higher target). Each non-empty bucket keeps one format closest to that target, preferring `m4a` over other containers when within `8` kbps of the nearest candidate in the bucket. Results are sorted high-to-low with `is_default: true` only on the first item. If fewer buckets match, only the matching options are returned. Video-only audio pairing still runs against the full deduplicated audio list before bucketing, so video options remain unchanged.
+- **Structured popup fields:** The extension popup reads `height`, `fps`, `bitrate_kbps`, and lowercase `container` directly (never parsing `label`) to build row labels and chips (`4K` for `2160`, `2K` for `1440`, `fps` chip when `fps > 30`, and `.ext` chip). `label` is retained for desktop/job compatibility.
+- **Audio pairing:** Video-only formats pair with the best compatible audio format (`mp4`/`mov` → prefer `m4a`/`mp4`/`aac`; `webm` → prefer `webm`/`opus`/`ogg`; fallback to best overall audio) from the full deduplicated audio list.
 - **Size calculation:**
   - Single format prefers `filesize` (`size_is_estimate: false`), then `filesize_approx` (`size_is_estimate: true`), else `null`.
   - When a video-only format is paired with an audio format, both sizes must be known to report their sum (`size_is_estimate: true`). If either is missing, `size_bytes` is `null` and `size_is_estimate` is `false`.

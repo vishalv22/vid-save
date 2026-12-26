@@ -9,6 +9,9 @@ import {
   classifyPageUrl,
   formatDuration,
   getDefaultOptionIndex,
+  getNextModeForKey,
+  getOptionDisplayParts,
+  getOptionIndexForKey,
   getOptionsForMode,
   mapFetchError,
 } from "./popup-logic.js";
@@ -29,17 +32,28 @@ const els = {
   durationBadge: document.getElementById("duration-badge"),
   videoTitle: document.getElementById("video-title"),
   videoUploader: document.getElementById("video-uploader"),
-  formatSelect: document.getElementById("format-select"),
-  qualitySelect: document.getElementById("quality-select"),
+  modeVideoBtn: document.getElementById("mode-video-btn"),
+  modeAudioBtn: document.getElementById("mode-audio-btn"),
+  qualityDropdown: document.getElementById("quality-dropdown"),
+  qualityTrigger: document.getElementById("quality-trigger"),
+  qualityTriggerContent: document.getElementById("quality-trigger-content"),
+  qualityListbox: document.getElementById("quality-listbox"),
   downloadBtn: document.getElementById("download-btn"),
   sendFeedback: document.getElementById("send-feedback"),
 };
 
 let currentUrl = "";
 let currentInfo = null;
+let currentMode = "video";
+let selectedIndex = -1;
+let activeIndex = -1;
+let isDropdownOpen = false;
 let isSending = false;
 
 function showState(name) {
+  if (name !== "ready") {
+    closeDropdown(false);
+  }
   els.stateLoading.hidden = name !== "loading";
   els.stateUnsupported.hidden = name !== "unsupported";
   els.stateError.hidden = name !== "error";
@@ -66,12 +80,136 @@ els.thumbnail.addEventListener("error", () => {
   showThumbnailPlaceholder();
 });
 
+function getCurrentOptions() {
+  return getOptionsForMode(currentInfo, currentMode);
+}
+
 function getSelectedOption() {
-  const mode = els.formatSelect.value;
-  const options = getOptionsForMode(currentInfo, mode);
+  const options = getCurrentOptions();
   if (options.length === 0) return null;
-  const idx = Math.max(0, els.qualitySelect.selectedIndex);
-  return options[idx] ?? options[0];
+  if (selectedIndex < 0 || selectedIndex >= options.length) return options[0];
+  return options[selectedIndex];
+}
+
+function createCheckIcon() {
+  const wrap = document.createElement("span");
+  wrap.className = "option-check";
+  wrap.setAttribute("aria-hidden", "true");
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2.4");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+
+  const polyline = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+  polyline.setAttribute("points", "20 6 9 17 4 12");
+  svg.appendChild(polyline);
+  wrap.appendChild(svg);
+  return wrap;
+}
+
+function populateOptionRowInner(container, option, mode) {
+  container.textContent = "";
+  const parts = getOptionDisplayParts(option, mode);
+
+  const main = document.createElement("span");
+  main.className = "option-main";
+
+  const labelEl = document.createElement("span");
+  labelEl.className = "option-label";
+  labelEl.textContent = parts.label;
+  main.appendChild(labelEl);
+
+  if (parts.chips.length > 0) {
+    const chipsWrap = document.createElement("span");
+    chipsWrap.className = "option-chips";
+    parts.chips.forEach((chip) => {
+      const chipEl = document.createElement("span");
+      chipEl.className = `chip chip-${chip.kind}`;
+      chipEl.textContent = chip.text;
+      chipsWrap.appendChild(chipEl);
+    });
+    main.appendChild(chipsWrap);
+  }
+
+  const sizeEl = document.createElement("span");
+  sizeEl.className = "option-size";
+  sizeEl.textContent = parts.sizeText;
+
+  container.appendChild(main);
+  container.appendChild(sizeEl);
+}
+
+function renderTrigger() {
+  const selected = getSelectedOption();
+  if (!selected) {
+    els.qualityTriggerContent.textContent = "";
+    const empty = document.createElement("span");
+    empty.className = "option-label";
+    empty.textContent = "No options available";
+    els.qualityTriggerContent.appendChild(empty);
+    els.qualityTrigger.disabled = true;
+    return;
+  }
+
+  populateOptionRowInner(els.qualityTriggerContent, selected, currentMode);
+  els.qualityTrigger.disabled = isSending;
+}
+
+function updateActiveDescendant() {
+  const items = els.qualityListbox.querySelectorAll('[role="option"]');
+  items.forEach((item, idx) => {
+    item.classList.toggle("is-active", idx === activeIndex);
+  });
+
+  if (activeIndex >= 0 && activeIndex < items.length) {
+    const activeEl = items[activeIndex];
+    els.qualityListbox.setAttribute("aria-activedescendant", activeEl.id);
+    activeEl.scrollIntoView({ block: "nearest" });
+  } else {
+    els.qualityListbox.removeAttribute("aria-activedescendant");
+  }
+}
+
+function renderListbox() {
+  const options = getCurrentOptions();
+  els.qualityListbox.textContent = "";
+
+  options.forEach((opt, idx) => {
+    const item = document.createElement("div");
+    item.id = `quality-opt-${idx}`;
+    item.className = "quality-option";
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(idx === selectedIndex));
+    item.dataset.index = String(idx);
+
+    const inner = document.createElement("span");
+    inner.className = "option-row-inner";
+    populateOptionRowInner(inner, opt, currentMode);
+
+    item.appendChild(inner);
+    item.appendChild(createCheckIcon());
+
+    item.addEventListener("pointermove", () => {
+      if (activeIndex !== idx) {
+        activeIndex = idx;
+        updateActiveDescendant();
+      }
+    });
+
+    item.addEventListener("click", () => {
+      selectOption(idx, true);
+    });
+
+    els.qualityListbox.appendChild(item);
+  });
+
+  updateActiveDescendant();
 }
 
 function updateDownloadButtonLabel() {
@@ -80,36 +218,69 @@ function updateDownloadButtonLabel() {
   els.downloadBtn.disabled = isSending || !selected;
 }
 
-function populateQualityDropdown() {
-  const mode = els.formatSelect.value;
-  const options = getOptionsForMode(currentInfo, mode);
-  els.qualitySelect.innerHTML = "";
+function openDropdown() {
+  const options = getCurrentOptions();
+  if (isSending || options.length === 0 || isDropdownOpen) return;
 
-  if (options.length === 0) {
-    const emptyOpt = document.createElement("option");
-    emptyOpt.value = "";
-    emptyOpt.textContent = "No options available";
-    els.qualitySelect.appendChild(emptyOpt);
-    els.qualitySelect.disabled = true;
-    updateDownloadButtonLabel();
-    return;
+  isDropdownOpen = true;
+  activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
+  renderListbox();
+  els.qualityListbox.hidden = false;
+  els.qualityTrigger.setAttribute("aria-expanded", "true");
+  els.qualityListbox.focus();
+  updateActiveDescendant();
+}
+
+function closeDropdown(returnFocus) {
+  if (!isDropdownOpen && els.qualityListbox.hidden) return;
+  isDropdownOpen = false;
+  els.qualityListbox.hidden = true;
+  els.qualityTrigger.setAttribute("aria-expanded", "false");
+  els.qualityListbox.removeAttribute("aria-activedescendant");
+  if (returnFocus && !els.qualityTrigger.disabled) {
+    els.qualityTrigger.focus();
   }
+}
 
-  options.forEach((opt) => {
-    const el = document.createElement("option");
-    el.value = opt.format_id;
-    el.textContent = opt.label;
-    els.qualitySelect.appendChild(el);
-  });
+function selectOption(idx, returnFocus) {
+  const options = getCurrentOptions();
+  if (idx >= 0 && idx < options.length) {
+    selectedIndex = idx;
+    renderTrigger();
+    updateDownloadButtonLabel();
+  }
+  closeDropdown(returnFocus);
+}
 
-  els.qualitySelect.selectedIndex = getDefaultOptionIndex(options);
-  els.qualitySelect.disabled = isSending;
+function syncModeButtons() {
+  const isVideo = currentMode === "video";
+  els.modeVideoBtn.setAttribute("aria-checked", String(isVideo));
+  els.modeVideoBtn.tabIndex = isVideo ? 0 : -1;
+  els.modeAudioBtn.setAttribute("aria-checked", String(!isVideo));
+  els.modeAudioBtn.tabIndex = isVideo ? -1 : 0;
+  els.modeVideoBtn.disabled = isSending;
+  els.modeAudioBtn.disabled = isSending;
+}
+
+function setMode(mode, focusButton = false) {
+  const normalized = mode === "audio" ? "audio" : "video";
+  currentMode = normalized;
+  closeDropdown(false);
+  syncModeButtons();
+
+  const options = getCurrentOptions();
+  selectedIndex = getDefaultOptionIndex(options);
+  activeIndex = selectedIndex;
+  renderTrigger();
   updateDownloadButtonLabel();
+
+  if (focusButton) {
+    (normalized === "video" ? els.modeVideoBtn : els.modeAudioBtn).focus();
+  }
 }
 
 function renderReady(info) {
   currentInfo = info;
-
   setThumbnail(info.thumbnail_url);
 
   const duration = formatDuration(info.duration_seconds);
@@ -131,8 +302,7 @@ function renderReady(info) {
     els.videoUploader.hidden = true;
   }
 
-  els.formatSelect.value = "video";
-  populateQualityDropdown();
+  setMode("video", false);
   els.sendFeedback.hidden = true;
   els.sendFeedback.textContent = "";
   showState("ready");
@@ -140,9 +310,11 @@ function renderReady(info) {
 
 function setControlsLocked(locked) {
   isSending = locked;
-  els.formatSelect.disabled = locked;
-  els.qualitySelect.disabled =
-    locked || getOptionsForMode(currentInfo, els.formatSelect.value).length === 0;
+  if (locked) {
+    closeDropdown(false);
+  }
+  syncModeButtons();
+  els.qualityTrigger.disabled = locked || getCurrentOptions().length === 0;
   els.downloadBtn.disabled = locked || !getSelectedOption();
 }
 
@@ -197,12 +369,69 @@ els.openAppBtn.addEventListener("click", async () => {
   }
 });
 
-els.formatSelect.addEventListener("change", () => {
-  populateQualityDropdown();
+for (const btn of [els.modeVideoBtn, els.modeAudioBtn]) {
+  btn.addEventListener("click", () => {
+    if (isSending) return;
+    const mode = btn.dataset.mode;
+    if (mode !== currentMode) {
+      setMode(mode, false);
+    }
+  });
+
+  btn.addEventListener("keydown", (e) => {
+    if (isSending) return;
+    const nextMode = getNextModeForKey(currentMode, e.key);
+    if (nextMode) {
+      e.preventDefault();
+      setMode(nextMode, true);
+    }
+  });
+}
+
+els.qualityTrigger.addEventListener("click", () => {
+  if (isDropdownOpen) {
+    closeDropdown(true);
+  } else {
+    openDropdown();
+  }
 });
 
-els.qualitySelect.addEventListener("change", () => {
-  updateDownloadButtonLabel();
+els.qualityTrigger.addEventListener("keydown", (e) => {
+  if (isSending) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    openDropdown();
+  }
+});
+
+els.qualityListbox.addEventListener("keydown", (e) => {
+  const options = getCurrentOptions();
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeDropdown(true);
+    return;
+  }
+  if (e.key === "Tab") {
+    closeDropdown(false);
+    return;
+  }
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    selectOption(activeIndex, true);
+    return;
+  }
+  const nextIdx = getOptionIndexForKey(activeIndex, options.length, e.key);
+  if (nextIdx !== null) {
+    e.preventDefault();
+    activeIndex = nextIdx;
+    updateActiveDescendant();
+  }
+});
+
+document.addEventListener("pointerdown", (e) => {
+  if (isDropdownOpen && !els.qualityDropdown.contains(e.target)) {
+    closeDropdown(false);
+  }
 });
 
 els.retryBtn.addEventListener("click", () => {
@@ -217,8 +446,7 @@ els.downloadBtn.addEventListener("click", async () => {
   const selected = getSelectedOption();
   if (!selected || isSending) return;
 
-  const mode = els.formatSelect.value;
-  const job = buildDownloadJob(currentUrl, mode, selected, {
+  const job = buildDownloadJob(currentUrl, currentMode, selected, {
     title: currentInfo?.title,
     thumbnail_url: currentInfo?.thumbnail_url,
   });

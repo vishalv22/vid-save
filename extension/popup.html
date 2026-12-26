@@ -140,16 +140,75 @@
           </div>
 
           <div class="field">
-            <label for="format-select">Format</label>
-            <select id="format-select">
-              <option value="video" selected>Video</option>
-              <option value="audio">Audio</option>
-            </select>
+            <span id="format-label" class="field-label">Format</span>
+            <div
+              id="mode-group"
+              class="segmented-control"
+              role="radiogroup"
+              aria-labelledby="format-label"
+            >
+              <button
+                id="mode-video-btn"
+                type="button"
+                class="segment"
+                role="radio"
+                aria-checked="true"
+                tabindex="0"
+                data-mode="video"
+              >
+                Video
+              </button>
+              <button
+                id="mode-audio-btn"
+                type="button"
+                class="segment"
+                role="radio"
+                aria-checked="false"
+                tabindex="-1"
+                data-mode="audio"
+              >
+                Audio
+              </button>
+            </div>
           </div>
 
           <div class="field">
-            <label for="quality-select">Quality</label>
-            <select id="quality-select"></select>
+            <span id="quality-label" class="field-label">Quality</span>
+            <div id="quality-dropdown" class="quality-dropdown">
+              <button
+                id="quality-trigger"
+                type="button"
+                class="quality-trigger"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-controls="quality-listbox"
+                aria-labelledby="quality-label quality-trigger-content"
+              >
+                <span id="quality-trigger-content" class="option-row-inner"></span>
+                <svg
+                  class="chevron"
+                  viewBox="0 0 24 24"
+                  width="15"
+                  height="15"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+              <div
+                id="quality-listbox"
+                class="quality-listbox"
+                role="listbox"
+                tabindex="-1"
+                aria-labelledby="quality-label"
+                hidden
+              ></div>
+            </div>
           </div>
 
           <button id="download-btn" type="button" class="btn-primary">

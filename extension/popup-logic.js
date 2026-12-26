@@ -349,20 +349,24 @@ export function mapFetchError(rawError) {
 }
 
 /**
- * Formats byte counts using decimal SI units (KB, MB, GB, TB) so values match
- * standard download sizes (e.g. 732,311,706 bytes -> "732 MB").
+ * Formats byte counts using binary 1024 units (KB, MB, GB) with one decimal
+ * for MB and GB (switching to GB above 1024 MB).
  */
 export function formatBytes(bytes) {
-  if (bytes < 1000) return `${Math.round(bytes)} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1000;
-  let unitIdx = 0;
-  while (value >= 1000 && unitIdx < units.length - 1) {
-    value /= 1000;
-    unitIdx += 1;
+  const KB = 1024;
+  const MB = KB * 1024;
+  const GB = MB * 1024;
+
+  if (bytes < KB) return `${Math.round(bytes)} B`;
+  if (bytes < MB) {
+    const kb = bytes / KB;
+    return `${kb >= 100 ? kb.toFixed(0) : kb.toFixed(1)} KB`;
   }
-  const formatted = value >= 100 ? value.toFixed(0) : value.toFixed(1);
-  return `${formatted} ${units[unitIdx]}`;
+  const mb = bytes / MB;
+  if (mb <= 1024) {
+    return `${mb.toFixed(1)} MB`;
+  }
+  return `${(bytes / GB).toFixed(1)} GB`;
 }
 
 export function formatSize(sizeBytes, sizeIsEstimate) {
@@ -401,6 +405,92 @@ export function getDefaultOptionIndex(options) {
   if (!Array.isArray(options) || options.length === 0) return -1;
   const idx = options.findIndex((item) => Boolean(item && item.is_default));
   return idx >= 0 ? idx : 0;
+}
+
+/**
+ * Derives structured display parts for a quality row directly from contract
+ * fields (`height`, `fps`, `bitrate_kbps`, `container`, `size_bytes`,
+ * `size_is_estimate`) without parsing `option.label`.
+ */
+export function getOptionDisplayParts(option, mode) {
+  if (!option || typeof option !== "object") {
+    return { label: "Unavailable", chips: [], sizeText: "size unknown" };
+  }
+
+  const chips = [];
+  let label;
+
+  if (mode === "audio") {
+    const bitrate =
+      typeof option.bitrate_kbps === "number" && Number.isFinite(option.bitrate_kbps)
+        ? Math.round(option.bitrate_kbps)
+        : 0;
+    label = bitrate > 0 ? `${bitrate} kbps` : "Audio";
+  } else {
+    const height =
+      typeof option.height === "number" && Number.isFinite(option.height)
+        ? Math.round(option.height)
+        : 0;
+    label = height > 0 ? `${height}p` : "Video";
+    if (height === 2160) {
+      chips.push({ text: "4K", kind: "res" });
+    } else if (height === 1440) {
+      chips.push({ text: "2K", kind: "res" });
+    }
+    if (typeof option.fps === "number" && Number.isFinite(option.fps) && option.fps > 30) {
+      chips.push({ text: `${Math.round(option.fps)}fps`, kind: "fps" });
+    }
+  }
+
+  const rawExt =
+    typeof option.container === "string" ? option.container.trim().toLowerCase() : "";
+  if (rawExt && rawExt !== "unknown") {
+    const ext = rawExt.startsWith(".") ? rawExt : `.${rawExt}`;
+    chips.push({ text: ext, kind: "ext" });
+  }
+
+  return {
+    label,
+    chips,
+    sizeText: formatSize(option.size_bytes, option.size_is_estimate),
+  };
+}
+
+/**
+ * Pure keyboard helper for the Video/Audio segmented radiogroup.
+ * Returns the next mode ("video" | "audio") or null for unhandled keys.
+ */
+export function getNextModeForKey(currentMode, key) {
+  if (key === "Home") return "video";
+  if (key === "End") return "audio";
+  if (
+    key === "ArrowLeft" ||
+    key === "ArrowRight" ||
+    key === "ArrowUp" ||
+    key === "ArrowDown"
+  ) {
+    return currentMode === "video" ? "audio" : "video";
+  }
+  return null;
+}
+
+/**
+ * Pure keyboard navigation helper for the custom quality listbox.
+ * Returns the clamped target index, -1 if empty, or null for unhandled keys.
+ */
+export function getOptionIndexForKey(currentIndex, count, key) {
+  if (!Number.isInteger(count) || count <= 0) return -1;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  if (key === "ArrowDown") {
+    if (currentIndex < 0) return 0;
+    return Math.min(count - 1, currentIndex + 1);
+  }
+  if (key === "ArrowUp") {
+    if (currentIndex < 0) return count - 1;
+    return Math.max(0, currentIndex - 1);
+  }
+  return null;
 }
 
 export function buildDownloadLabel(option) {
