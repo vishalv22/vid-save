@@ -11,14 +11,16 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
+use tauri_plugin_opener::OpenerExt;
 use vid_save_core::{
-    DownloadJob, JobStatus, Settings, YtDlpInfo, YtDlpUpdateResult, allowed_download_dirs,
-    can_cancel, can_delete_file, can_pause, can_remove, can_resume,
+    DownloadJob, DownloadRequest, JobStatus, Settings, YtDlpInfo, YtDlpUpdateResult,
+    allowed_download_dirs, can_cancel, can_delete_file, can_pause, can_remove, can_resume,
     delete_file_inside_allowed_dirs, delete_job, detect_terminal_transitions, downloads_dir,
     heartbeat_path, inspect_native_host_ytdlp, kill_process_tree, load_job, load_settings,
-    native_host_ytdlp_path, now_millis, recover_stale_jobs, remove_heartbeat_at,
+    native_host_ytdlp_path, new_queued_job, now_millis, recover_stale_jobs, remove_heartbeat_at,
     resolve_host_exe_path, save_job, save_settings, seed_status_tracker, settings_path,
-    update_ytdlp_binary, validate_download_dir, write_app_path, write_heartbeat,
+    update_ytdlp_binary, validate_download_dir, validate_download_request, write_app_path,
+    write_heartbeat,
 };
 
 const PINNED_EXTENSION_ID: &str = "nclphdaahecnbcgggmloenilacidajbg";
@@ -204,6 +206,35 @@ fn spawn_host_worker(job_id: &str) -> Result<(), String> {
     cmd.spawn()
         .map_err(|e| format!("Failed to spawn vid-save-host worker ({}): {e}", host_exe.display()))?;
     Ok(())
+}
+
+#[tauri::command]
+fn start_download(request: DownloadRequest) -> Result<DownloadJob, String> {
+    let validated = validate_download_request(&request)?;
+    let mut job = new_queued_job(validated);
+    save_job(&job).map_err(|e| format!("Failed to save download job: {e}"))?;
+
+    if let Err(err) = spawn_host_worker(&job.id) {
+        job.status = JobStatus::Failed;
+        job.error = Some(err.clone());
+        job.updated_at = now_millis();
+        let _ = save_job(&job);
+        return Err(err);
+    }
+
+    Ok(job)
+}
+
+#[tauri::command]
+fn open_social_link(app: AppHandle, target: String) -> Result<(), String> {
+    let url = match target.as_str() {
+        "instagram" => "https://www.instagram.com/vishalv22_22/",
+        "github" => "https://github.com/vishalv22",
+        _ => return Err("Unsupported link target.".to_string()),
+    };
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("Failed to open link ({url}): {e}"))
 }
 
 #[tauri::command]
@@ -510,6 +541,8 @@ pub fn run() {
             get_notification_permission,
             list_jobs,
             open_downloads_folder,
+            start_download,
+            open_social_link,
             pause_job,
             cancel_job,
             resume_job,

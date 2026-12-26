@@ -2,7 +2,7 @@
 
 A Windows video downloader for common social platforms (YouTube, Instagram, Facebook) combining a lightweight Chromium extension with a native Windows desktop download manager.
 
-> **Version:** `1.0.0` (Milestone 7A — extension popup fixes & exteasy-style header). See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/RELEASE.md](docs/RELEASE.md).
+> **Version:** `1.0.0` (Milestone 7B — desktop app sidebar shell & Home page). See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Tech Stack
 
@@ -22,9 +22,11 @@ A Windows video downloader for common social platforms (YouTube, Instagram, Face
    - Enable **Developer mode**, click **Load unpacked**, and select the bundled `extension/` folder.
    - Confirm the extension ID is `nclphdaahecnbcgggmloenilacidajbg`.
 
-### Updates & `yt-dlp` Maintenance
+### Desktop App & Updates / `yt-dlp` Maintenance
 
-- **App updates:** **Settings → About & updates** checks `https://github.com/vishalv22/vid-save/releases/latest/download/latest.json` (requires a published GitHub release). Auto-check on startup is enabled by default and shows a subtle dot on the Settings gear when an update is available.
+- **Standalone Home page:** Paste or click **Paste** to insert a video URL, click **Fetch Video File**, choose **Video / Audio** and quality (same segmented selector and chip dropdown as the popup), and click **Download** directly from the desktop app — no browser extension required.
+- **Sidebar navigation:** **Home** and **Downloads** at top; **View Folder** (action), **Settings**, and **About** pinned at the bottom (`1100×760` default, `900×620` min).
+- **App updates:** **About → Updates** checks `https://github.com/vishalv22/vid-save/releases/latest/download/latest.json` (requires a published GitHub release). Auto-check on startup is enabled by default and shows a subtle dot on **About** in the sidebar when an update is available.
 - **Updating `yt-dlp`:** **Settings → yt-dlp download engine → Update yt-dlp** runs `-U` on the writable `%LOCALAPPDATA%\vid-save\native-host\yt-dlp.exe` copy only (disabled while downloads are active). Never modifies the app install directory.
 - **Extension updates:** Reload the unpacked extension from `chrome://extensions` after an app upgrade that changes `extension/`.
 - **Extension popup header:** Includes Instagram and GitHub links plus a gear button that opens (or focuses) the desktop app via the `open_app` native message. Non-video pages and homepages show a clean friendly state without calling `yt-dlp`, and raw `yt-dlp` errors are logged to console only.

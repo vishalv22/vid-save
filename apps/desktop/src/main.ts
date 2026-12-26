@@ -7,6 +7,27 @@ import {
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import {
+  DEFAULT_PAGE,
+  buildDownloadButtonLabel,
+  buildHomeDownloadPayload,
+  formatDuration,
+  getDefaultOptionIndex,
+  getNextModeForKey,
+  getOptionDisplayParts,
+  getOptionIndexForKey,
+  getOptionsForMode,
+  initialFetchState,
+  processClipboardPaste,
+  transitionFetchState,
+  transitionRoute,
+  validateHomeUrl,
+  type AppPage,
+  type AudioOption,
+  type FetchState,
+  type VideoInfo,
+  type VideoOption,
+} from "./home-logic.js";
+import {
   hasActiveDownloadJobs,
   initialUpdateState,
   transitionUpdateState,
@@ -88,8 +109,9 @@ const pendingConfirm = new Map<string, ConfirmKind>();
 const inFlightJobs = new Set<string>();
 const cardErrors = new Map<string, string>();
 let isClearingCompleted = false;
-let showingSettings = false;
+let currentPage: AppPage = DEFAULT_PAGE;
 let savedFeedbackTimer: number | null = null;
+let pasteNoteTimer: number | null = null;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1000) return `${Math.round(bytes)} B`;
@@ -178,16 +200,122 @@ function makeButton(
   return btn;
 }
 
+function createCheckIcon(): HTMLSpanElement {
+  const wrap = document.createElement("span");
+  wrap.className = "option-check";
+  wrap.setAttribute("aria-hidden", "true");
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2.4");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+
+  const polyline = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+  polyline.setAttribute("points", "20 6 9 17 4 12");
+  svg.appendChild(polyline);
+  wrap.appendChild(svg);
+  return wrap;
+}
+
+function populateOptionRowInner(
+  container: HTMLElement,
+  option: VideoOption | AudioOption,
+  mode: "video" | "audio"
+): void {
+  container.textContent = "";
+  const parts = getOptionDisplayParts(option, mode);
+
+  const main = document.createElement("span");
+  main.className = "option-main";
+
+  const labelEl = document.createElement("span");
+  labelEl.className = "option-label";
+  labelEl.textContent = parts.label;
+  main.appendChild(labelEl);
+
+  if (parts.chips.length > 0) {
+    const chipsWrap = document.createElement("span");
+    chipsWrap.className = "option-chips";
+    for (const chip of parts.chips) {
+      const chipEl = document.createElement("span");
+      chipEl.className = `chip chip-${chip.kind}`;
+      chipEl.textContent = chip.text;
+      chipsWrap.appendChild(chipEl);
+    }
+    main.appendChild(chipsWrap);
+  }
+
+  const sizeEl = document.createElement("span");
+  sizeEl.className = "option-size";
+  sizeEl.textContent = parts.sizeText;
+
+  container.appendChild(main);
+  container.appendChild(sizeEl);
+}
+
 window.addEventListener("DOMContentLoaded", () => {
-  const viewSubtitle = document.getElementById("view-subtitle") as HTMLSpanElement;
-  const clearCompletedBtn = document.getElementById("clear-completed-btn") as HTMLButtonElement;
-  const openFolderBtn = document.getElementById("open-folder-btn") as HTMLButtonElement;
-  const settingsToggleBtn = document.getElementById("settings-toggle-btn") as HTMLButtonElement;
+  // Navigation & shell
+  const navHomeBtn = document.getElementById("nav-home-btn") as HTMLButtonElement;
+  const navDownloadsBtn = document.getElementById("nav-downloads-btn") as HTMLButtonElement;
+  const navFolderBtn = document.getElementById("nav-folder-btn") as HTMLButtonElement;
+  const navSettingsBtn = document.getElementById("nav-settings-btn") as HTMLButtonElement;
+  const navAboutBtn = document.getElementById("nav-about-btn") as HTMLButtonElement;
+  const updateDot = document.getElementById("update-dot") as HTMLSpanElement;
   const errorBanner = document.getElementById("error-banner") as HTMLParagraphElement;
+
+  const homeView = document.getElementById("home-view") as HTMLElement;
   const downloadsView = document.getElementById("downloads-view") as HTMLElement;
   const settingsView = document.getElementById("settings-view") as HTMLElement;
+  const aboutView = document.getElementById("about-view") as HTMLElement;
+
+  // First-launch guide
+  const firstLaunchGuide = document.getElementById("first-launch-guide") as HTMLElement;
+  const dismissGuideBtn = document.getElementById("dismiss-guide-btn") as HTMLButtonElement;
+  const guideExtId = document.getElementById("guide-ext-id") as HTMLElement;
+  const guideExtDir = document.getElementById("guide-ext-dir") as HTMLInputElement;
+  const guideOpenExtBtn = document.getElementById("guide-open-ext-btn") as HTMLButtonElement;
+  const guideCopyExtBtn = document.getElementById("guide-copy-ext-btn") as HTMLButtonElement;
+
+  // Home page
+  const homeUrlInput = document.getElementById("home-url-input") as HTMLInputElement;
+  const homePasteBtn = document.getElementById("home-paste-btn") as HTMLButtonElement;
+  const homeFetchBtn = document.getElementById("home-fetch-btn") as HTMLButtonElement;
+  const homeFetchSpinner = document.getElementById("home-fetch-spinner") as HTMLSpanElement;
+  const homeFetchLabel = document.getElementById("home-fetch-label") as HTMLSpanElement;
+  const homePasteMsg = document.getElementById("home-paste-msg") as HTMLParagraphElement;
+  const homeFetchError = document.getElementById("home-fetch-error") as HTMLParagraphElement;
+
+  const homeResultCard = document.getElementById("home-result-card") as HTMLElement;
+  const homeThumb = document.getElementById("home-thumb") as HTMLImageElement;
+  const homeThumbPlaceholder = document.getElementById("home-thumb-placeholder") as HTMLDivElement;
+  const homeDurationBadge = document.getElementById("home-duration-badge") as HTMLSpanElement;
+  const homeVideoTitle = document.getElementById("home-video-title") as HTMLHeadingElement;
+  const homeVideoSub = document.getElementById("home-video-sub") as HTMLParagraphElement;
+  const homeModeVideoBtn = document.getElementById("home-mode-video-btn") as HTMLButtonElement;
+  const homeModeAudioBtn = document.getElementById("home-mode-audio-btn") as HTMLButtonElement;
+  const homeQualityDropdown = document.getElementById("home-quality-dropdown") as HTMLDivElement;
+  const homeQualityTrigger = document.getElementById("home-quality-trigger") as HTMLButtonElement;
+  const homeQualityTriggerContent = document.getElementById("home-quality-trigger-content") as HTMLSpanElement;
+  const homeQualityListbox = document.getElementById("home-quality-listbox") as HTMLDivElement;
+  const homeDownloadBtn = document.getElementById("home-download-btn") as HTMLButtonElement;
+  const homeDownloadError = document.getElementById("home-download-error") as HTMLParagraphElement;
+  const homeDownloadSuccess = document.getElementById("home-download-success") as HTMLDivElement;
+  const homeJumpDownloadsBtn = document.getElementById("home-jump-downloads-btn") as HTMLButtonElement;
+  const homeExtPromo = document.getElementById("home-ext-promo") as HTMLElement;
+  const homeGetExtBtn = document.getElementById("home-get-ext-btn") as HTMLButtonElement;
+
+  // Downloads page
+  const clearCompletedBtn = document.getElementById("clear-completed-btn") as HTMLButtonElement;
+  const openFolderBtn = document.getElementById("open-folder-btn") as HTMLButtonElement;
   const emptyState = document.getElementById("empty-state") as HTMLElement;
   const jobsList = document.getElementById("jobs-list") as HTMLUListElement;
+
+  // Settings page
   const downloadDirInput = document.getElementById("download-dir-input") as HTMLInputElement;
   const browseDirBtn = document.getElementById("browse-dir-btn") as HTMLButtonElement;
   const resetDirBtn = document.getElementById("reset-dir-btn") as HTMLButtonElement;
@@ -196,27 +324,22 @@ window.addEventListener("DOMContentLoaded", () => {
   const trayToggle = document.getElementById("tray-toggle") as HTMLInputElement;
   const settingsFeedback = document.getElementById("settings-feedback") as HTMLParagraphElement;
   const settingsError = document.getElementById("settings-error") as HTMLParagraphElement;
-  const footerText = document.getElementById("footer-text") as HTMLSpanElement;
-
-  const firstLaunchGuide = document.getElementById("first-launch-guide") as HTMLElement;
-  const dismissGuideBtn = document.getElementById("dismiss-guide-btn") as HTMLButtonElement;
-  const guideExtId = document.getElementById("guide-ext-id") as HTMLElement;
-  const guideExtDir = document.getElementById("guide-ext-dir") as HTMLInputElement;
-  const guideOpenExtBtn = document.getElementById("guide-open-ext-btn") as HTMLButtonElement;
-  const guideCopyExtBtn = document.getElementById("guide-copy-ext-btn") as HTMLButtonElement;
-
+  const settingsExtSection = document.getElementById("settings-extension-section") as HTMLElement;
   const settingsExtId = document.getElementById("settings-ext-id") as HTMLElement;
   const settingsExtDir = document.getElementById("settings-ext-dir") as HTMLInputElement;
   const settingsOpenExtBtn = document.getElementById("settings-open-ext-btn") as HTMLButtonElement;
   const settingsCopyExtBtn = document.getElementById("settings-copy-ext-btn") as HTMLButtonElement;
-  const updateDot = document.getElementById("update-dot") as HTMLSpanElement;
-
   const ytdlpVersionText = document.getElementById("ytdlp-version-text") as HTMLParagraphElement;
   const updateYtdlpBtn = document.getElementById("update-ytdlp-btn") as HTMLButtonElement;
   const ytdlpStatusMsg = document.getElementById("ytdlp-status-msg") as HTMLParagraphElement;
   const ytdlpErrorMsg = document.getElementById("ytdlp-error-msg") as HTMLParagraphElement;
 
+  // About page (single location for app info, credits, links, and update controls)
+  const aboutAppName = document.getElementById("about-app-name") as HTMLHeadingElement;
   const aboutVersionText = document.getElementById("about-version-text") as HTMLParagraphElement;
+  const aboutCreditsText = document.getElementById("about-credits-text") as HTMLParagraphElement;
+  const aboutInstagramBtn = document.getElementById("about-instagram-btn") as HTMLButtonElement;
+  const aboutGithubBtn = document.getElementById("about-github-btn") as HTMLButtonElement;
   const checkUpdatesBtn = document.getElementById("check-updates-btn") as HTMLButtonElement;
   const installUpdateBtn = document.getElementById("install-update-btn") as HTMLButtonElement;
   const restartUpdateBtn = document.getElementById("restart-update-btn") as HTMLButtonElement;
@@ -244,6 +367,441 @@ window.addEventListener("DOMContentLoaded", () => {
     auto_check_updates: true,
   };
 
+  // Home state
+  let fetchState: FetchState = initialFetchState();
+  let homeMode: "video" | "audio" = "video";
+  let homeSelectedIdx = -1;
+  let homeActiveIdx = -1;
+  let isHomeDropdownOpen = false;
+  let isStartingDownload = false;
+
+  const navButtons: Array<{ page: AppPage; btn: HTMLButtonElement; view: HTMLElement }> = [
+    { page: "home", btn: navHomeBtn, view: homeView },
+    { page: "downloads", btn: navDownloadsBtn, view: downloadsView },
+    { page: "settings", btn: navSettingsBtn, view: settingsView },
+    { page: "about", btn: navAboutBtn, view: aboutView },
+  ];
+
+  function showPage(target: AppPage) {
+    const next = transitionRoute(currentPage, target);
+    currentPage = next;
+    closeHomeDropdown(false);
+    errorBanner.hidden = true;
+
+    for (const item of navButtons) {
+      const active = item.page === next;
+      item.view.hidden = !active;
+      item.btn.classList.toggle("is-active", active);
+      if (active) {
+        item.btn.setAttribute("aria-current", "page");
+      } else {
+        item.btn.removeAttribute("aria-current");
+      }
+    }
+
+    if (next === "downloads") {
+      clearCompletedBtn.hidden = !latestJobs.some((j) => j.status === "completed");
+    } else if (next === "settings") {
+      void refreshNotificationStatus();
+      void refreshYtdlpInfo();
+    }
+  }
+
+  for (const item of navButtons) {
+    item.btn.addEventListener("click", () => showPage(item.page));
+  }
+
+  navFolderBtn.addEventListener("click", () => {
+    void openDownloadsFolder();
+  });
+
+  // Home page helpers
+  function showPasteNote(msg: string) {
+    homePasteMsg.textContent = msg;
+    homePasteMsg.hidden = false;
+    if (pasteNoteTimer !== null) {
+      window.clearTimeout(pasteNoteTimer);
+    }
+    pasteNoteTimer = window.setTimeout(() => {
+      homePasteMsg.hidden = true;
+      pasteNoteTimer = null;
+    }, 2600);
+  }
+
+  function showHomeThumbPlaceholder() {
+    homeThumb.hidden = true;
+    homeThumb.removeAttribute("src");
+    homeThumbPlaceholder.hidden = false;
+  }
+
+  homeThumb.addEventListener("error", () => {
+    showHomeThumbPlaceholder();
+  });
+
+  function getHomeOptions(): Array<VideoOption | AudioOption> {
+    return getOptionsForMode(fetchState.info, homeMode);
+  }
+
+  function getHomeSelectedOption(): VideoOption | AudioOption | null {
+    const opts = getHomeOptions();
+    if (opts.length === 0) return null;
+    if (homeSelectedIdx < 0 || homeSelectedIdx >= opts.length) return opts[0];
+    return opts[homeSelectedIdx];
+  }
+
+  function syncHomeModeButtons() {
+    const isVideo = homeMode === "video";
+    homeModeVideoBtn.setAttribute("aria-checked", String(isVideo));
+    homeModeVideoBtn.tabIndex = isVideo ? 0 : -1;
+    homeModeAudioBtn.setAttribute("aria-checked", String(!isVideo));
+    homeModeAudioBtn.tabIndex = isVideo ? -1 : 0;
+    homeModeVideoBtn.disabled = isStartingDownload;
+    homeModeAudioBtn.disabled = isStartingDownload;
+  }
+
+  function renderHomeTrigger() {
+    const selected = getHomeSelectedOption();
+    if (!selected) {
+      homeQualityTriggerContent.textContent = "";
+      const empty = document.createElement("span");
+      empty.className = "option-label";
+      empty.textContent = "No options available";
+      homeQualityTriggerContent.appendChild(empty);
+      homeQualityTrigger.disabled = true;
+      return;
+    }
+    populateOptionRowInner(homeQualityTriggerContent, selected, homeMode);
+    homeQualityTrigger.disabled = isStartingDownload;
+  }
+
+  function updateHomeDownloadButton() {
+    const selected = getHomeSelectedOption();
+    if (isStartingDownload) {
+      homeDownloadBtn.textContent = "Starting download…";
+      homeDownloadBtn.disabled = true;
+      return;
+    }
+    homeDownloadBtn.textContent = buildDownloadButtonLabel(selected);
+    homeDownloadBtn.disabled = !selected;
+  }
+
+  function updateHomeActiveDescendant() {
+    const items = homeQualityListbox.querySelectorAll('[role="option"]');
+    items.forEach((item, idx) => {
+      item.classList.toggle("is-active", idx === homeActiveIdx);
+    });
+    if (homeActiveIdx >= 0 && homeActiveIdx < items.length) {
+      const activeEl = items[homeActiveIdx] as HTMLElement;
+      homeQualityListbox.setAttribute("aria-activedescendant", activeEl.id);
+      activeEl.scrollIntoView({ block: "nearest" });
+    } else {
+      homeQualityListbox.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  function renderHomeListbox() {
+    const options = getHomeOptions();
+    homeQualityListbox.textContent = "";
+    options.forEach((opt, idx) => {
+      const item = document.createElement("div");
+      item.id = `home-quality-opt-${idx}`;
+      item.className = "quality-option";
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", String(idx === homeSelectedIdx));
+
+      const inner = document.createElement("span");
+      inner.className = "option-row-inner";
+      populateOptionRowInner(inner, opt, homeMode);
+      item.appendChild(inner);
+      item.appendChild(createCheckIcon());
+
+      item.addEventListener("pointermove", () => {
+        if (homeActiveIdx !== idx) {
+          homeActiveIdx = idx;
+          updateHomeActiveDescendant();
+        }
+      });
+
+      item.addEventListener("click", () => {
+        selectHomeOption(idx, true);
+      });
+
+      homeQualityListbox.appendChild(item);
+    });
+    updateHomeActiveDescendant();
+  }
+
+  function openHomeDropdown() {
+    const options = getHomeOptions();
+    if (isStartingDownload || options.length === 0 || isHomeDropdownOpen) return;
+    isHomeDropdownOpen = true;
+    homeActiveIdx = homeSelectedIdx >= 0 ? homeSelectedIdx : 0;
+    renderHomeListbox();
+    homeQualityListbox.hidden = false;
+    homeQualityTrigger.setAttribute("aria-expanded", "true");
+    homeQualityListbox.focus();
+    updateHomeActiveDescendant();
+  }
+
+  function closeHomeDropdown(returnFocus: boolean) {
+    if (!isHomeDropdownOpen && homeQualityListbox.hidden) return;
+    isHomeDropdownOpen = false;
+    homeQualityListbox.hidden = true;
+    homeQualityTrigger.setAttribute("aria-expanded", "false");
+    homeQualityListbox.removeAttribute("aria-activedescendant");
+    if (returnFocus && !homeQualityTrigger.disabled) {
+      homeQualityTrigger.focus();
+    }
+  }
+
+  function selectHomeOption(idx: number, returnFocus: boolean) {
+    const options = getHomeOptions();
+    if (idx >= 0 && idx < options.length) {
+      homeSelectedIdx = idx;
+      renderHomeTrigger();
+      updateHomeDownloadButton();
+    }
+    closeHomeDropdown(returnFocus);
+  }
+
+  function setHomeMode(mode: "video" | "audio", focusBtn = false) {
+    homeMode = mode;
+    closeHomeDropdown(false);
+    syncHomeModeButtons();
+    const options = getHomeOptions();
+    homeSelectedIdx = getDefaultOptionIndex(options);
+    homeActiveIdx = homeSelectedIdx;
+    renderHomeTrigger();
+    updateHomeDownloadButton();
+    if (focusBtn) {
+      (mode === "video" ? homeModeVideoBtn : homeModeAudioBtn).focus();
+    }
+  }
+
+  function renderFetchState() {
+    const isFetching = fetchState.status === "fetching";
+    const isReady = fetchState.status === "ready" && fetchState.info !== null;
+
+    homeFetchBtn.disabled = isFetching;
+    homeFetchSpinner.hidden = !isFetching;
+    homeFetchLabel.textContent = isFetching ? "Fetching..." : "Fetch Video File";
+
+    if (fetchState.status === "error" && fetchState.error) {
+      homeFetchError.textContent = fetchState.error;
+      homeFetchError.hidden = false;
+    } else {
+      homeFetchError.hidden = true;
+      homeFetchError.textContent = "";
+    }
+
+    homeResultCard.hidden = !isReady;
+    homeExtPromo.hidden = isReady;
+
+    if (isReady && fetchState.info) {
+      const info = fetchState.info;
+      if (info.thumbnail_url) {
+        homeThumbPlaceholder.hidden = true;
+        homeThumb.hidden = false;
+        homeThumb.src = info.thumbnail_url;
+      } else {
+        showHomeThumbPlaceholder();
+      }
+
+      const duration = formatDuration(info.duration_seconds);
+      if (duration) {
+        homeDurationBadge.textContent = duration;
+        homeDurationBadge.hidden = false;
+      } else {
+        homeDurationBadge.textContent = "";
+        homeDurationBadge.hidden = true;
+      }
+
+      homeVideoTitle.textContent = info.title || "Untitled video";
+      const subParts: string[] = [];
+      if (info.uploader) subParts.push(info.uploader);
+      if (duration) subParts.push(duration);
+      homeVideoSub.textContent = subParts.join(" • ");
+      homeVideoSub.hidden = subParts.length === 0;
+    }
+  }
+
+  async function runHomeFetch() {
+    if (fetchState.status === "fetching") return;
+    homePasteMsg.hidden = true;
+    homeDownloadSuccess.hidden = true;
+    homeDownloadError.hidden = true;
+    closeHomeDropdown(false);
+
+    const validation = validateHomeUrl(homeUrlInput.value);
+    if (!validation.ok) {
+      fetchState = transitionFetchState(fetchState, {
+        type: "FETCH_ERROR",
+        error: validation.error,
+      });
+      renderFetchState();
+      return;
+    }
+
+    fetchState = transitionFetchState(fetchState, {
+      type: "FETCH_START",
+      url: validation.url,
+    });
+    renderFetchState();
+
+    try {
+      const info = await invoke<VideoInfo>("get_video_info", { url: validation.url });
+      fetchState = transitionFetchState(fetchState, { type: "FETCH_SUCCESS", info });
+      setHomeMode("video", false);
+      renderFetchState();
+    } catch (err) {
+      console.error("[vid-save] get_video_info failed:", err);
+      fetchState = transitionFetchState(fetchState, { type: "FETCH_ERROR", error: err });
+      renderFetchState();
+    }
+  }
+
+  homePasteBtn.addEventListener("click", async () => {
+    homeFetchError.hidden = true;
+    try {
+      const text = await navigator.clipboard.readText();
+      const result = processClipboardPaste(text);
+      if (!result.ok || result.value === null) {
+        showPasteNote(result.error ?? "Clipboard is empty.");
+        return;
+      }
+      homeUrlInput.value = result.value;
+      homeUrlInput.focus();
+      homePasteMsg.hidden = true;
+    } catch {
+      showPasteNote("Could not read clipboard. Use Ctrl+V or right-click to paste.");
+      homeUrlInput.focus();
+    }
+  });
+
+  homeFetchBtn.addEventListener("click", () => {
+    void runHomeFetch();
+  });
+
+  homeUrlInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void runHomeFetch();
+    }
+  });
+
+  for (const btn of [homeModeVideoBtn, homeModeAudioBtn]) {
+    btn.addEventListener("click", () => {
+      if (isStartingDownload) return;
+      const mode = btn.dataset.mode === "audio" ? "audio" : "video";
+      if (mode !== homeMode) setHomeMode(mode, false);
+    });
+    btn.addEventListener("keydown", (e) => {
+      if (isStartingDownload) return;
+      const next = getNextModeForKey(homeMode, e.key);
+      if (next) {
+        e.preventDefault();
+        setHomeMode(next, true);
+      }
+    });
+  }
+
+  homeQualityTrigger.addEventListener("click", () => {
+    if (isHomeDropdownOpen) closeHomeDropdown(true);
+    else openHomeDropdown();
+  });
+
+  homeQualityTrigger.addEventListener("keydown", (e) => {
+    if (isStartingDownload) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      openHomeDropdown();
+    }
+  });
+
+  homeQualityListbox.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeHomeDropdown(true);
+      return;
+    }
+    if (e.key === "Tab") {
+      closeHomeDropdown(false);
+      return;
+    }
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      selectHomeOption(homeActiveIdx, true);
+      return;
+    }
+    const nextIdx = getOptionIndexForKey(homeActiveIdx, getHomeOptions().length, e.key);
+    if (nextIdx !== null) {
+      e.preventDefault();
+      homeActiveIdx = nextIdx;
+      updateHomeActiveDescendant();
+    }
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    if (
+      isHomeDropdownOpen &&
+      e.target instanceof Node &&
+      !homeQualityDropdown.contains(e.target)
+    ) {
+      closeHomeDropdown(false);
+    }
+  });
+
+  homeDownloadBtn.addEventListener("click", async () => {
+    if (isStartingDownload || !fetchState.info) return;
+    const selected = getHomeSelectedOption();
+    const built = buildHomeDownloadPayload(
+      fetchState.url || fetchState.info.webpage_url,
+      homeMode,
+      selected,
+      {
+        title: fetchState.info.title,
+        thumbnail_url: fetchState.info.thumbnail_url,
+      }
+    );
+    if (!built.ok) {
+      homeDownloadError.textContent = built.error;
+      homeDownloadError.hidden = false;
+      return;
+    }
+
+    isStartingDownload = true;
+    closeHomeDropdown(false);
+    syncHomeModeButtons();
+    homeQualityTrigger.disabled = true;
+    homeDownloadError.hidden = true;
+    homeDownloadSuccess.hidden = true;
+    updateHomeDownloadButton();
+
+    try {
+      await invoke<DownloadJob>("start_download", { request: built.payload });
+      homeDownloadSuccess.hidden = false;
+      void refreshJobs();
+    } catch (err) {
+      console.error("[vid-save] start_download failed:", err);
+      homeDownloadError.textContent = typeof err === "string" ? err : String(err);
+      homeDownloadError.hidden = false;
+    } finally {
+      isStartingDownload = false;
+      syncHomeModeButtons();
+      renderHomeTrigger();
+      updateHomeDownloadButton();
+    }
+  });
+
+  homeJumpDownloadsBtn.addEventListener("click", () => showPage("downloads"));
+
+  homeGetExtBtn.addEventListener("click", () => {
+    showPage("settings");
+    settingsExtSection.scrollIntoView({ behavior: "smooth", block: "center" });
+    settingsExtSection.focus();
+  });
+
+  // Settings / About helpers
   function showSavedFeedback() {
     settingsError.hidden = true;
     settingsFeedback.textContent = "Saved";
@@ -373,7 +931,6 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch (err) {
       pendingUpdateHandle = null;
       if (silentOnError) {
-        // Silent startup check stays unobtrusive if offline or feed isn't published yet.
         updateState = initialUpdateState();
       } else {
         updateState = transitionUpdateState(updateState, {
@@ -433,10 +990,11 @@ window.addEventListener("DOMContentLoaded", () => {
   async function loadInitialInfoAndSettings() {
     try {
       appInfo = await invoke<AppInfo>("get_app_info");
-      footerText.textContent = `${appInfo.name} v${appInfo.version} • ${appInfo.third_party_summary}`;
-      aboutVersionText.textContent = `${appInfo.name} v${appInfo.version}`;
+      aboutAppName.textContent = appInfo.name;
+      aboutVersionText.textContent = `Version ${appInfo.version}`;
+      aboutCreditsText.textContent = appInfo.third_party_summary;
     } catch {
-      footerText.textContent = "vid-save";
+      aboutAppName.textContent = "vid-save";
     }
 
     try {
@@ -471,7 +1029,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await invoke("open_extension_folder");
     } catch (err) {
       const msg = typeof err === "string" ? err : String(err);
-      if (showingSettings) showSettingsError(msg);
+      if (currentPage === "settings") showSettingsError(msg);
       else {
         errorBanner.textContent = msg;
         errorBanner.hidden = false;
@@ -490,7 +1048,7 @@ window.addEventListener("DOMContentLoaded", () => {
         btn.textContent = original;
       }, 1500);
     } catch {
-      const target = showingSettings ? settingsExtDir : guideExtDir;
+      const target = currentPage === "settings" ? settingsExtDir : guideExtDir;
       target.select();
     }
   }
@@ -507,23 +1065,22 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  function setView(showSettings: boolean) {
-    showingSettings = showSettings;
-    downloadsView.hidden = showSettings;
-    settingsView.hidden = !showSettings;
-    settingsToggleBtn.classList.toggle("is-active", showSettings);
-    settingsToggleBtn.setAttribute("aria-pressed", String(showSettings));
-    viewSubtitle.textContent = showSettings ? "Settings" : "Downloads";
-    clearCompletedBtn.hidden =
-      showSettings || !latestJobs.some((j) => j.status === "completed");
-    if (showSettings) {
-      void refreshNotificationStatus();
-      void refreshYtdlpInfo();
+  aboutInstagramBtn.addEventListener("click", async () => {
+    try {
+      await invoke("open_social_link", { target: "instagram" });
+    } catch (err) {
+      errorBanner.textContent = typeof err === "string" ? err : String(err);
+      errorBanner.hidden = false;
     }
-  }
+  });
 
-  settingsToggleBtn.addEventListener("click", () => {
-    setView(!showingSettings);
+  aboutGithubBtn.addEventListener("click", async () => {
+    try {
+      await invoke("open_social_link", { target: "github" });
+    } catch (err) {
+      errorBanner.textContent = typeof err === "string" ? err : String(err);
+      errorBanner.hidden = false;
+    }
   });
 
   downloadDirInput.addEventListener("change", () => {
@@ -918,7 +1475,7 @@ window.addEventListener("DOMContentLoaded", () => {
     latestJobs = jobs;
     syncYtdlpButtonState();
     const hasCompleted = jobs.some((j) => j.status === "completed");
-    clearCompletedBtn.hidden = showingSettings || !hasCompleted;
+    clearCompletedBtn.hidden = currentPage !== "downloads" || !hasCompleted;
     emptyState.hidden = jobs.length > 0;
 
     const activeIds = new Set(jobs.map((j) => j.id));
@@ -948,6 +1505,8 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  showPage(DEFAULT_PAGE);
+  renderFetchState();
   void loadInitialInfoAndSettings();
   void refreshJobs();
   window.setInterval(() => {
