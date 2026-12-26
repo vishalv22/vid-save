@@ -7,6 +7,7 @@
   --text: #f3f4f6;
   --muted: #9ca3af;
   --accent: #7c3aed;
+  --accent-hover: #6d28d9;
   --accent-bright: #a78bfa;
   --success-bg: #12291b;
   --success-border: #245c38;
@@ -36,7 +37,7 @@ body {
 }
 
 .app {
-  max-width: 760px;
+  max-width: 780px;
   margin: 0 auto;
   padding: 20px 24px 32px;
   display: flex;
@@ -48,8 +49,14 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--border);
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .title-group {
@@ -73,9 +80,14 @@ button {
   font-family: inherit;
   cursor: pointer;
   border-radius: 7px;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   font-weight: 600;
-  transition: background-color 0.12s ease;
+  transition: background-color 0.12s ease, opacity 0.12s ease;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 button:focus-visible {
@@ -84,14 +96,36 @@ button:focus-visible {
 }
 
 .btn-secondary {
-  padding: 7px 14px;
+  padding: 6px 12px;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled) {
   background: var(--surface-hover);
+}
+
+.btn-primary-sm {
+  padding: 6px 12px;
+  background: var(--accent);
+  color: #ffffff;
+  border: 1px solid transparent;
+}
+
+.btn-primary-sm:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.btn-danger {
+  padding: 6px 12px;
+  background: var(--error-bg);
+  color: var(--error-text);
+  border: 1px solid var(--error-border);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #3d2125;
 }
 
 .error-banner {
@@ -138,6 +172,10 @@ button:focus-visible {
   border: 1px solid var(--border);
   background: var(--surface);
   align-items: flex-start;
+}
+
+.job-card.is-muted {
+  opacity: 0.82;
 }
 
 .job-thumb-wrap {
@@ -215,6 +253,13 @@ button:focus-visible {
   color: var(--warn-text);
 }
 
+.status-paused,
+.status-cancelled {
+  border-color: #374151;
+  background: #171a22;
+  color: #9ca3af;
+}
+
 .status-completed {
   border-color: var(--success-border);
   background: var(--success-bg);
@@ -263,6 +308,16 @@ button:focus-visible {
   background: #f59e0b;
 }
 
+.progress-fill.is-paused,
+.progress-fill.is-cancelled {
+  background: #4b5563;
+}
+
+.job-warning {
+  font-size: 0.8rem;
+  color: var(--warn-text);
+}
+
 .job-error {
   font-size: 0.8rem;
   color: var(--error-text);
@@ -271,7 +326,9 @@ button:focus-visible {
 
 .job-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
+  gap: 8px;
 }
 
 [hidden] {

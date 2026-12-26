@@ -4,15 +4,16 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use vid_save_core::{
-    DownloadJob, DownloadRequest, JobStatus, OutputEvent, build_download_args, downloads_dir,
-    format_ytdlp_error, is_heartbeat_fresh, load_job, new_queued_job, now_millis,
-    parse_already_downloaded_path, parse_output_line, resolve_ffmpeg_path, resolve_ytdlp_path,
-    save_job, validate_download_request,
+    DownloadJob, DownloadRequest, JobStatus, OutputEvent, apply_progress_update,
+    build_download_args, downloads_dir, format_ytdlp_error, is_heartbeat_fresh, load_job,
+    new_queued_job, now_millis, parse_already_downloaded_path, parse_output_line,
+    resolve_ffmpeg_path, resolve_ytdlp_path, save_job, update_stall_state,
+    validate_download_request,
 };
 
 const HOST_NAME: &str = "com.vidsave.host";
@@ -29,6 +30,9 @@ const HEARTBEAT_MAX_AGE: Duration = Duration::from_secs(5);
 
 /// Minimum interval between progress file writes while downloading (~2x/sec).
 const PROGRESS_WRITE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Wake interval inside worker loop so 10s stall detection fires even if yt-dlp goes silent.
+const WORKER_TICK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Deserialize)]
 struct IncomingMessage {
@@ -71,6 +75,36 @@ impl OutgoingMessage {
     }
 }
 
+/// Clears `HANDLE_FLAG_INHERIT` on std handles so detached child processes never
+/// hold open Chrome's Native Messaging stdout/stdin pipe handles after the host exits.
+#[cfg(windows)]
+fn clear_std_handle_inheritance() {
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> isize;
+        fn SetHandleInformation(h_object: isize, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+
+    // SAFETY: GetStdHandle returns a process std handle (or 0/-1 if invalid);
+    // SetHandleInformation only clears HANDLE_FLAG_INHERIT so children don't inherit
+    // the parent's pipe handles. The parent itself continues using the handles normally.
+    unsafe {
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = GetStdHandle(which);
+            if handle != 0 && handle != -1 {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_std_handle_inheritance() {}
+
 /// Reads a single Chrome Native Messaging frame (4-byte LE length + UTF-8 JSON bytes).
 /// Returns `Ok(None)` on clean EOF at the start of a frame.
 fn read_message<R: Read>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
@@ -102,11 +136,8 @@ fn read_message<R: Read>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(payload))
 }
 
-/// Encodes a message into its framed bytes (4-byte LE length + JSON body),
-/// enforcing Chrome's 1 MB host-to-extension message limit.
 fn encode_message_with_limit(msg: &OutgoingMessage, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let body = serde_json::to_vec(msg)
-        .map_err(|e| format!("Failed to serialize response: {e}"))?;
+    let body = serde_json::to_vec(msg).map_err(|e| format!("Failed to serialize response: {e}"))?;
     if body.len() > max_bytes {
         return Err(format!(
             "Outgoing message size {} exceeds limit of {} bytes.",
@@ -114,16 +145,14 @@ fn encode_message_with_limit(msg: &OutgoingMessage, max_bytes: usize) -> Result<
             max_bytes
         ));
     }
-    let len = u32::try_from(body.len())
-        .map_err(|_| "Outgoing message length overflow.".to_string())?;
+    let len =
+        u32::try_from(body.len()).map_err(|_| "Outgoing message length overflow.".to_string())?;
     let mut frame = Vec::with_capacity(4 + body.len());
     frame.extend_from_slice(&len.to_le_bytes());
     frame.extend_from_slice(&body);
     Ok(frame)
 }
 
-/// Writes a framed message to `writer`. If an `ok: true` payload exceeds Chrome's
-/// 1 MB limit, replaces it with an `ok: false` error frame carrying the same `id`.
 fn write_response<W: Write>(writer: &mut W, msg: OutgoingMessage) -> io::Result<()> {
     let frame = match encode_message_with_limit(&msg, MAX_OUTGOING_MESSAGE_BYTES) {
         Ok(bytes) => bytes,
@@ -145,6 +174,8 @@ fn spawn_detached_worker(job_id: &str) -> Result<(), String> {
     let host_exe = std::env::current_exe()
         .map_err(|e| format!("Failed to determine host executable path: {e}"))?;
 
+    clear_std_handle_inheritance();
+
     let mut cmd = Command::new(&host_exe);
     cmd.args(["--run-job", job_id])
         .stdin(Stdio::null())
@@ -155,9 +186,8 @@ fn spawn_detached_worker(job_id: &str) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
     cmd.spawn()
@@ -190,8 +220,6 @@ fn find_desktop_app_exe() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// Best-effort launch of the desktop app if its heartbeat is missing or stale.
-/// Never fails the download job.
 fn maybe_launch_desktop_app() {
     if is_heartbeat_fresh(HEARTBEAT_MAX_AGE) {
         return;
@@ -200,6 +228,8 @@ fn maybe_launch_desktop_app() {
         eprintln!("[vid-save-host] desktop app executable not found; skipping launch");
         return;
     };
+
+    clear_std_handle_inheritance();
 
     let mut cmd = Command::new(&app_exe);
     cmd.stdin(Stdio::null())
@@ -223,7 +253,6 @@ fn maybe_launch_desktop_app() {
 }
 
 fn handle_download_message(id: String, url: Option<String>, extra: Value) -> OutgoingMessage {
-    // Reconstruct the full download request object including top-level `url`.
     let mut obj = match extra {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
@@ -256,7 +285,6 @@ fn handle_download_message(id: String, url: Option<String>, extra: Value) -> Out
         return OutgoingMessage::error(id, err);
     }
 
-    // Best-effort launch after worker is already spawned.
     maybe_launch_desktop_app();
 
     OutgoingMessage::success(
@@ -268,7 +296,6 @@ fn handle_download_message(id: String, url: Option<String>, extra: Value) -> Out
     )
 }
 
-/// Handles one raw JSON request payload without ever panicking.
 fn handle_raw_request<F>(raw: &[u8], fetcher: F) -> OutgoingMessage
 where
     F: FnOnce(&str) -> Result<vid_save_core::VideoInfo, String>,
@@ -315,13 +342,28 @@ where
     }
 }
 
-fn mark_job_failed(job: &mut DownloadJob, message: impl Into<String>) {
+/// Checks if a control action (Pause/Cancel/Resume) has superseded this worker epoch.
+/// Returns `true` if this worker still owns the job and persisted successfully.
+fn persist_if_current(job: &mut DownloadJob, my_epoch: u64) -> bool {
+    if let Ok(latest) = load_job(&job.id)
+        && (latest.control_epoch != my_epoch
+            || matches!(latest.status, JobStatus::Paused | JobStatus::Cancelled))
+    {
+        return false;
+    }
+    job.updated_at = now_millis();
+    save_job(job).is_ok()
+}
+
+fn mark_job_failed_if_current(job: &mut DownloadJob, my_epoch: u64, message: impl Into<String>) {
     job.status = JobStatus::Failed;
     job.error = Some(message.into());
-    job.speed_bytes_per_sec = None;
+    job.speed_bytes_per_sec = Some(0.0);
     job.eta_seconds = None;
-    job.updated_at = now_millis();
-    let _ = save_job(job);
+    job.stalled = false;
+    job.worker_pid = None;
+    job.ytdlp_pid = None;
+    let _ = persist_if_current(job, my_epoch);
 }
 
 enum WorkerEvent {
@@ -338,10 +380,16 @@ fn run_worker(job_id: &str) {
         }
     };
 
+    // Capture the control epoch this worker owns. Any Pause/Cancel/Resume bumps it.
+    let my_epoch = job.control_epoch;
+    if matches!(job.status, JobStatus::Paused | JobStatus::Cancelled | JobStatus::Completed) {
+        return;
+    }
+
     let ytdlp_path = match resolve_ytdlp_path() {
         Ok(p) => p,
         Err(e) => {
-            mark_job_failed(&mut job, e);
+            mark_job_failed_if_current(&mut job, my_epoch, e);
             return;
         }
     };
@@ -349,7 +397,7 @@ fn run_worker(job_id: &str) {
     let ffmpeg_path = match resolve_ffmpeg_path() {
         Ok(p) => p,
         Err(e) => {
-            mark_job_failed(&mut job, e);
+            mark_job_failed_if_current(&mut job, my_epoch, e);
             return;
         }
     };
@@ -357,7 +405,7 @@ fn run_worker(job_id: &str) {
     let ffmpeg_dir = match ffmpeg_path.parent() {
         Some(dir) => dir.to_path_buf(),
         None => {
-            mark_job_failed(&mut job, "Could not determine ffmpeg directory.");
+            mark_job_failed_if_current(&mut job, my_epoch, "Could not determine ffmpeg directory.");
             return;
         }
     };
@@ -365,24 +413,18 @@ fn run_worker(job_id: &str) {
     let output_dir = match downloads_dir() {
         Ok(d) => d,
         Err(e) => {
-            mark_job_failed(&mut job, e);
+            mark_job_failed_if_current(&mut job, my_epoch, e);
             return;
         }
     };
 
     if let Err(e) = fs::create_dir_all(&output_dir) {
-        mark_job_failed(
+        mark_job_failed_if_current(
             &mut job,
+            my_epoch,
             format!("Failed to create output folder ({}): {e}", output_dir.display()),
         );
         return;
-    }
-
-    job.status = JobStatus::Downloading;
-    job.error = None;
-    job.updated_at = now_millis();
-    if let Err(e) = save_job(&job) {
-        eprintln!("[vid-save-host] failed to persist downloading status: {e}");
     }
 
     let args = build_download_args(&job, &ffmpeg_dir, &output_dir);
@@ -402,13 +444,29 @@ fn run_worker(job_id: &str) {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            mark_job_failed(
+            mark_job_failed_if_current(
                 &mut job,
+                my_epoch,
                 format!("Failed to start yt-dlp ({}): {e}", ytdlp_path.display()),
             );
             return;
         }
     };
+
+    // Record worker + yt-dlp PIDs so Pause/Cancel kill ONLY this job's process tree.
+    job.status = JobStatus::Downloading;
+    job.error = None;
+    job.stalled = false;
+    job.speed_bytes_per_sec = Some(0.0);
+    job.eta_seconds = None;
+    job.worker_pid = Some(std::process::id());
+    job.ytdlp_pid = Some(child.id());
+    job.last_bytes_moved_at = Some(now_millis());
+    if !persist_if_current(&mut job, my_epoch) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    }
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -444,47 +502,42 @@ fn run_worker(job_id: &str) {
     let mut dirty = false;
     let mut final_file: Option<String> = None;
     let mut already_downloaded_file: Option<String> = None;
+    let mut superseded = false;
 
-    for event in rx {
-        match event {
-            WorkerEvent::StderrLine(line) => {
+    loop {
+        match rx.recv_timeout(WORKER_TICK_INTERVAL) {
+            Ok(WorkerEvent::StderrLine(line)) => {
                 if stderr_lines.len() < 100 {
                     stderr_lines.push(line);
                 }
             }
-            WorkerEvent::StdoutLine(line) => {
+            Ok(WorkerEvent::StdoutLine(line)) => {
                 if let Some(parsed) = parse_output_line(&line) {
                     match parsed {
                         OutputEvent::Progress(update) => {
-                            if let Some(downloaded) = update.downloaded_bytes {
-                                job.downloaded_bytes = downloaded;
-                            }
-                            if let Some(total) = update.total_bytes {
-                                job.total_bytes = Some(total);
-                            }
-                            if let Some(pct) = update.percent {
-                                // Keep progress monotonic when merging multiple streams isn't yet finished.
-                                if job.status == JobStatus::Downloading {
-                                    job.progress_percent = pct;
-                                }
-                            }
-                            job.speed_bytes_per_sec = update.speed_bytes_per_sec;
-                            job.eta_seconds = update.eta_seconds;
+                            let now = now_millis();
+                            apply_progress_update(&mut job, &update, now);
                             dirty = true;
 
                             if last_write.elapsed() >= PROGRESS_WRITE_INTERVAL {
-                                job.updated_at = now_millis();
-                                let _ = save_job(&job);
+                                if !persist_if_current(&mut job, my_epoch) {
+                                    superseded = true;
+                                    break;
+                                }
                                 last_write = Instant::now();
                                 dirty = false;
                             }
                         }
                         OutputEvent::Merging => {
                             job.status = JobStatus::Merging;
-                            job.speed_bytes_per_sec = None;
+                            job.progress_percent = 100.0;
+                            job.speed_bytes_per_sec = Some(0.0);
                             job.eta_seconds = None;
-                            job.updated_at = now_millis();
-                            let _ = save_job(&job);
+                            job.stalled = false;
+                            if !persist_if_current(&mut job, my_epoch) {
+                                superseded = true;
+                                break;
+                            }
                             last_write = Instant::now();
                             dirty = false;
                         }
@@ -496,7 +549,32 @@ fn run_worker(job_id: &str) {
                     already_downloaded_file = Some(existing_path);
                 }
             }
+            Err(RecvTimeoutError::Timeout) => {
+                // Periodic stall check + liveness heartbeat while yt-dlp is silent.
+                let stall_changed = update_stall_state(&mut job, false, 0.0, now_millis());
+                if stall_changed || dirty || last_write.elapsed() >= Duration::from_secs(2) {
+                    if !persist_if_current(&mut job, my_epoch) {
+                        superseded = true;
+                        break;
+                    }
+                    last_write = Instant::now();
+                    dirty = false;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
         }
+    }
+
+    if superseded {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(h) = stdout_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
+        return;
     }
 
     if let Some(h) = stdout_handle {
@@ -506,40 +584,44 @@ fn run_worker(job_id: &str) {
         let _ = h.join();
     }
 
-    if dirty {
-        job.updated_at = now_millis();
-        let _ = save_job(&job);
+    if dirty && !persist_if_current(&mut job, my_epoch) {
+        return;
     }
 
     let exit_status = match child.wait() {
         Ok(status) => status,
         Err(e) => {
-            mark_job_failed(&mut job, format!("Failed waiting for yt-dlp: {e}"));
+            mark_job_failed_if_current(
+                &mut job,
+                my_epoch,
+                format!("Failed waiting for yt-dlp: {e}"),
+            );
             return;
         }
     };
 
     if exit_status.success() {
         let resolved_output = final_file.or(already_downloaded_file);
-        if let Some(ref p) = resolved_output {
-            let meta = fs::metadata(Path::new(p)).ok();
-            if let Some(m) = meta {
-                job.total_bytes = Some(m.len());
-                job.downloaded_bytes = m.len();
-            }
+        if let Some(ref p) = resolved_output
+            && let Ok(meta) = fs::metadata(Path::new(p))
+        {
+            job.total_bytes = Some(meta.len());
+            job.downloaded_bytes = meta.len();
         }
         job.status = JobStatus::Completed;
         job.progress_percent = 100.0;
-        job.speed_bytes_per_sec = None;
+        job.speed_bytes_per_sec = Some(0.0);
         job.eta_seconds = Some(0);
+        job.stalled = false;
+        job.worker_pid = None;
+        job.ytdlp_pid = None;
         job.output_path = resolved_output;
         job.error = None;
-        job.updated_at = now_millis();
-        let _ = save_job(&job);
+        let _ = persist_if_current(&mut job, my_epoch);
     } else {
         let stderr_text = stderr_lines.join("\n");
         let err_msg = format_ytdlp_error(&stderr_text, exit_status.code());
-        mark_job_failed(&mut job, err_msg);
+        mark_job_failed_if_current(&mut job, my_epoch, err_msg);
     }
 }
 
@@ -592,8 +674,8 @@ mod tests {
     #[test]
     fn framing_round_trip() {
         let msg = OutgoingMessage::success("req-1".to_string(), json!({ "hello": "world" }));
-        let encoded = encode_message_with_limit(&msg, MAX_OUTGOING_MESSAGE_BYTES)
-            .expect("should encode");
+        let encoded =
+            encode_message_with_limit(&msg, MAX_OUTGOING_MESSAGE_BYTES).expect("should encode");
 
         let mut cursor = Cursor::new(encoded);
         let decoded = read_message(&mut cursor)
@@ -612,13 +694,18 @@ mod tests {
         let zero = 0u32.to_le_bytes().to_vec();
         assert!(read_message(&mut Cursor::new(zero)).is_err());
 
-        let huge = ((MAX_INCOMING_MESSAGE_BYTES as u32) + 1).to_le_bytes().to_vec();
+        let huge = ((MAX_INCOMING_MESSAGE_BYTES as u32) + 1)
+            .to_le_bytes()
+            .to_vec();
         assert!(read_message(&mut Cursor::new(huge)).is_err());
     }
 
     #[test]
     fn read_message_handles_clean_eof_and_truncated_body() {
-        assert_eq!(read_message(&mut Cursor::new(Vec::<u8>::new())).unwrap(), None);
+        assert_eq!(
+            read_message(&mut Cursor::new(Vec::<u8>::new())).unwrap(),
+            None
+        );
 
         let mut truncated = Vec::new();
         truncated.extend_from_slice(&10u32.to_le_bytes());
@@ -721,5 +808,10 @@ mod tests {
         let framed = frame_raw(br#"{"id":"x","type":"ping"}"#);
         let got = read_message(&mut Cursor::new(framed)).unwrap().unwrap();
         assert_eq!(got, br#"{"id":"x","type":"ping"}"#);
+    }
+
+    #[test]
+    fn clear_std_handle_inheritance_does_not_panic() {
+        clear_std_handle_inheritance();
     }
 }

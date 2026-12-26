@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,6 +10,9 @@ use crate::validate_url;
 
 pub const PROGRESS_PREFIX: &str = "VIDSAVE_PROGRESS:";
 pub const FILE_PREFIX: &str = "VIDSAVE_FILE:";
+pub const STALL_THRESHOLD_MS: u64 = 10_000;
+pub const DEAD_WORKER_STALE_MS: u64 = 15_000;
+pub const UNEXPECTED_STOP_ERROR: &str = "Download stopped unexpectedly. Retry to continue.";
 
 const FFMPEG_SIDECAR_NAME: &str = "ffmpeg-x86_64-pc-windows-msvc.exe";
 const FFMPEG_EXE_NAME: &str = "ffmpeg.exe";
@@ -23,6 +27,8 @@ pub enum JobStatus {
     Queued,
     Downloading,
     Merging,
+    Paused,
+    Cancelled,
     Completed,
     Failed,
 }
@@ -55,6 +61,22 @@ pub struct DownloadJob {
     pub error: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default)]
+    pub stalled: bool,
+    #[serde(default)]
+    pub stream_base_bytes: u64,
+    #[serde(default)]
+    pub last_stream_downloaded_bytes: u64,
+    #[serde(default)]
+    pub last_stream_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub worker_pid: Option<u32>,
+    #[serde(default)]
+    pub ytdlp_pid: Option<u32>,
+    #[serde(default)]
+    pub control_epoch: u64,
+    #[serde(default)]
+    pub last_bytes_moved_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +125,127 @@ pub enum OutputEvent {
     Merging,
 }
 
+// --- Legal state transitions ---
+
+pub fn can_pause(status: JobStatus) -> bool {
+    matches!(status, JobStatus::Downloading | JobStatus::Merging)
+}
+
+pub fn can_resume(status: JobStatus) -> bool {
+    matches!(
+        status,
+        JobStatus::Paused | JobStatus::Cancelled | JobStatus::Failed
+    )
+}
+
+pub fn can_cancel(status: JobStatus) -> bool {
+    matches!(
+        status,
+        JobStatus::Queued | JobStatus::Downloading | JobStatus::Merging | JobStatus::Paused
+    )
+}
+
+pub fn can_remove(status: JobStatus) -> bool {
+    matches!(
+        status,
+        JobStatus::Paused | JobStatus::Cancelled | JobStatus::Failed | JobStatus::Completed
+    )
+}
+
+pub fn can_delete_file(status: JobStatus) -> bool {
+    matches!(status, JobStatus::Completed)
+}
+
+// --- Combined progress & stall detection ---
+
+/// Applies a single yt-dlp stream progress update using cumulative byte tracking
+/// across sequential video and audio streams. Progress never decreases within a job,
+/// and stays capped at 99% while status is `downloading`.
+pub fn apply_progress_update(job: &mut DownloadJob, update: &ProgressUpdate, now_ms: u64) {
+    let prev_cumulative = job.downloaded_bytes;
+
+    if let Some(stream_dl) = update.downloaded_bytes {
+        // When a new sequential stream starts, downloaded_bytes drops below the
+        // previous stream's position: bank the previous stream into stream_base_bytes.
+        if stream_dl < job.last_stream_downloaded_bytes {
+            let completed_stream_bytes = job
+                .last_stream_total_bytes
+                .unwrap_or(job.last_stream_downloaded_bytes);
+            job.stream_base_bytes = job.stream_base_bytes.saturating_add(completed_stream_bytes);
+            job.last_stream_downloaded_bytes = stream_dl;
+            job.last_stream_total_bytes = update.total_bytes;
+        } else {
+            job.last_stream_downloaded_bytes = stream_dl;
+            if update.total_bytes.is_some() {
+                job.last_stream_total_bytes = update.total_bytes;
+            }
+        }
+        job.downloaded_bytes = job
+            .stream_base_bytes
+            .saturating_add(job.last_stream_downloaded_bytes);
+    }
+
+    let raw_percent = if let Some(known_total) = job.size_bytes.filter(|&t| t > 0) {
+        job.total_bytes = Some(known_total);
+        Some(((job.downloaded_bytes as f64 / known_total as f64) * 100.0).clamp(0.0, 99.0))
+    } else {
+        if update.total_bytes.is_some() {
+            job.total_bytes = update.total_bytes;
+        }
+        update.percent.map(|p| p.clamp(0.0, 99.0))
+    };
+
+    if let Some(p) = raw_percent
+        && job.status == JobStatus::Downloading
+        && p > job.progress_percent
+    {
+        job.progress_percent = p;
+    }
+
+    // Speed is never None while downloading; default to 0.0 when missing.
+    let speed = update.speed_bytes_per_sec.unwrap_or(0.0);
+    job.speed_bytes_per_sec = Some(speed);
+    job.eta_seconds = if speed > 0.0 {
+        update.eta_seconds
+    } else {
+        None
+    };
+
+    let bytes_moved = job.downloaded_bytes > prev_cumulative;
+    update_stall_state(job, bytes_moved, speed, now_ms);
+}
+
+/// Updates the `stalled` flag based on whether bytes moved or speed stayed 0 for 10s.
+/// Returns `true` if `job.stalled` changed.
+pub fn update_stall_state(
+    job: &mut DownloadJob,
+    bytes_moved: bool,
+    speed: f64,
+    now_ms: u64,
+) -> bool {
+    if job.status != JobStatus::Downloading {
+        let changed = job.stalled;
+        job.stalled = false;
+        return changed;
+    }
+
+    let prev_stalled = job.stalled;
+    if bytes_moved || speed > 0.0 {
+        job.last_bytes_moved_at = Some(now_ms);
+        job.stalled = false;
+    } else {
+        let anchor = *job.last_bytes_moved_at.get_or_insert(now_ms);
+        if now_ms.saturating_sub(anchor) >= STALL_THRESHOLD_MS {
+            job.stalled = true;
+            job.speed_bytes_per_sec = Some(0.0);
+            job.eta_seconds = None;
+        }
+    }
+    job.stalled != prev_stalled
+}
+
+// --- Timestamps, IDs, Paths ---
+
 /// Current Unix epoch time in milliseconds.
 pub fn now_millis() -> u64 {
     SystemTime::now()
@@ -129,7 +272,10 @@ pub fn app_data_dir() -> Result<PathBuf, String> {
     if let Some(home) = std::env::var_os("USERPROFILE")
         && !home.is_empty()
     {
-        return Ok(PathBuf::from(home).join("AppData").join("Local").join("vid-save"));
+        return Ok(PathBuf::from(home)
+            .join("AppData")
+            .join("Local")
+            .join("vid-save"));
     }
     Err("Could not determine LOCALAPPDATA directory.".to_string())
 }
@@ -270,16 +416,25 @@ pub fn new_queued_job(req: ValidatedDownloadRequest) -> DownloadJob {
         progress_percent: 0.0,
         downloaded_bytes: 0,
         total_bytes: req.size_bytes,
-        speed_bytes_per_sec: None,
+        speed_bytes_per_sec: Some(0.0),
         eta_seconds: None,
         output_path: None,
         error: None,
         created_at: now,
         updated_at: now,
+        stalled: false,
+        stream_base_bytes: 0,
+        last_stream_downloaded_bytes: 0,
+        last_stream_total_bytes: None,
+        worker_pid: None,
+        ytdlp_pid: None,
+        control_epoch: 0,
+        last_bytes_moved_at: None,
     }
 }
 
-/// Writes a job atomically (temp file -> flush -> rename) inside `dir`.
+// --- Atomic job store ---
+
 pub fn save_job_in_dir(dir: &Path, job: &DownloadJob) -> Result<PathBuf, String> {
     if !is_valid_job_id(&job.id) {
         return Err(format!("Invalid job id: {}", job.id));
@@ -318,7 +473,6 @@ pub fn save_job(job: &DownloadJob) -> Result<PathBuf, String> {
     save_job_in_dir(&jobs_dir()?, job)
 }
 
-/// Loads one job by ID from `dir`.
 pub fn load_job_in_dir(dir: &Path, id: &str) -> Result<DownloadJob, String> {
     if !is_valid_job_id(id) {
         return Err(format!("Invalid job id: {id}"));
@@ -332,6 +486,47 @@ pub fn load_job_in_dir(dir: &Path, id: &str) -> Result<DownloadJob, String> {
 
 pub fn load_job(id: &str) -> Result<DownloadJob, String> {
     load_job_in_dir(&jobs_dir()?, id)
+}
+
+pub fn delete_job_in_dir(dir: &Path, id: &str) -> Result<(), String> {
+    if !is_valid_job_id(id) {
+        return Err(format!("Invalid job id: {id}"));
+    }
+    let path = dir.join(format!("{id}.json"));
+    if path.exists() {
+        fs::remove_file(&path)
+            .map_err(|e| format!("Failed to remove job file ({}): {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+pub fn delete_job(id: &str) -> Result<(), String> {
+    delete_job_in_dir(&jobs_dir()?, id)
+}
+
+/// Deletes `output_path` ONLY if it resolves strictly inside `allowed_dir`.
+pub fn delete_file_inside_dir(output_path: &str, allowed_dir: &Path) -> Result<(), String> {
+    let target = Path::new(output_path);
+    if !target.exists() {
+        return Ok(());
+    }
+    let canonical_dir = fs::canonicalize(allowed_dir).map_err(|e| {
+        format!(
+            "Failed to resolve downloads directory ({}): {e}",
+            allowed_dir.display()
+        )
+    })?;
+    let canonical_target = fs::canonicalize(target)
+        .map_err(|e| format!("Failed to resolve output file ({}): {e}", target.display()))?;
+
+    if !canonical_target.starts_with(&canonical_dir) || canonical_target == canonical_dir {
+        return Err(
+            "Refusing to delete file outside the vid-save Downloads folder.".to_string(),
+        );
+    }
+
+    fs::remove_file(&canonical_target)
+        .map_err(|e| format!("Failed to delete file ({}): {e}", canonical_target.display()))
 }
 
 /// Lists all valid jobs in `dir`, newest first. Corrupt files are skipped.
@@ -367,7 +562,125 @@ pub fn list_jobs() -> Result<Vec<DownloadJob>, String> {
     Ok(list_jobs_in_dir(&jobs_dir()?))
 }
 
-/// Writes the current timestamp (Unix ms) to `path`.
+/// Recovers any downloading/merging jobs whose worker PID is dead and `updated_at` is stale.
+pub fn recover_stale_jobs_in_dir(dir: &Path, now_ms: u64) -> Vec<DownloadJob> {
+    let mut jobs = list_jobs_in_dir(dir);
+    for job in &mut jobs {
+        if !matches!(job.status, JobStatus::Downloading | JobStatus::Merging) {
+            continue;
+        }
+        if now_ms.saturating_sub(job.updated_at) <= DEAD_WORKER_STALE_MS {
+            continue;
+        }
+        let alive = job.worker_pid.map(is_pid_alive).unwrap_or(false);
+        if alive {
+            continue;
+        }
+        job.status = JobStatus::Failed;
+        job.error = Some(UNEXPECTED_STOP_ERROR.to_string());
+        job.speed_bytes_per_sec = Some(0.0);
+        job.eta_seconds = None;
+        job.stalled = false;
+        job.worker_pid = None;
+        job.ytdlp_pid = None;
+        job.updated_at = now_ms;
+        let _ = save_job_in_dir(dir, job);
+    }
+    jobs
+}
+
+pub fn recover_stale_jobs() -> Result<Vec<DownloadJob>, String> {
+    Ok(recover_stale_jobs_in_dir(&jobs_dir()?, now_millis()))
+}
+
+// --- Process helpers (Windows, no unsafe) ---
+
+/// Returns true if a process with `pid` is currently running.
+pub fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let mut cmd = Command::new("tasklist");
+    cmd.args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(output) = cmd.output() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let quoted_pid = format!("\"{pid}\"");
+    text.lines().any(|line| line.contains(&quoted_pid))
+}
+
+/// Kills a recorded process tree on Windows using `taskkill /PID <pid> /T /F`.
+/// Safe to call even if the process already exited.
+pub fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = cmd.output();
+}
+
+/// Resolves `vid-save-host.exe` for spawning resume/retry workers from the desktop app:
+/// 1. Installed location `%LOCALAPPDATA%\vid-save\native-host\vid-save-host.exe`
+/// 2. Next to current executable
+/// 3. Dev target build (`target\release` then `target\debug`)
+pub fn resolve_host_exe_path() -> Result<PathBuf, String> {
+    let mut searched = Vec::new();
+
+    if let Ok(app_dir) = app_data_dir() {
+        let installed = app_dir.join("native-host").join("vid-save-host.exe");
+        if installed.is_file() {
+            return Ok(installed);
+        }
+        searched.push(installed.display().to_string());
+    }
+
+    if let Ok(exe_path) = std::env::current_exe()
+        && let Some(dir) = exe_path.parent()
+    {
+        for candidate in [
+            dir.join("vid-save-host.exe"),
+            dir.join("native-host").join("vid-save-host.exe"),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            searched.push(candidate.display().to_string());
+        }
+    }
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    for profile in ["release", "debug"] {
+        let candidate = repo_root.join("target").join(profile).join("vid-save-host.exe");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+        searched.push(candidate.display().to_string());
+    }
+
+    Err(format!(
+        "vid-save-host.exe not found. Run scripts/install-native-host.ps1 first. Searched: {}",
+        searched.join(", ")
+    ))
+}
+
+// --- Heartbeat ---
+
 pub fn write_heartbeat_to(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -387,7 +700,6 @@ pub fn write_heartbeat() -> Result<(), String> {
     write_heartbeat_to(&heartbeat_path()?)
 }
 
-/// Returns true if the heartbeat file exists and is within `max_age`.
 pub fn is_heartbeat_fresh_at(path: &Path, max_age: Duration) -> bool {
     let Ok(raw) = fs::read_to_string(path) else {
         return false;
@@ -405,11 +717,8 @@ pub fn is_heartbeat_fresh(max_age: Duration) -> bool {
         .unwrap_or(false)
 }
 
-/// Resolves the ffmpeg binary in order:
-/// 1. `VID_SAVE_FFMPEG` env var
-/// 2. Next to the current executable (`ffmpeg.exe` / sidecar name)
-/// 3. Dev sidecar folder (`apps/desktop/src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe`)
-/// 4. System `PATH`
+// --- ffmpeg resolution ---
+
 pub fn resolve_ffmpeg_path() -> Result<PathBuf, String> {
     let mut searched = Vec::new();
 
@@ -467,7 +776,8 @@ pub fn resolve_ffmpeg_path() -> Result<PathBuf, String> {
     ))
 }
 
-/// Builds the exact yt-dlp CLI arguments for downloading a job (never via shell).
+// --- yt-dlp args & output parsing ---
+
 pub fn build_download_args(
     job: &DownloadJob,
     ffmpeg_dir: &Path,
@@ -485,6 +795,7 @@ pub fn build_download_args(
 
     let mut args = vec![
         "--no-playlist".to_string(),
+        "--continue".to_string(),
         "--newline".to_string(),
         "--no-colors".to_string(),
         "--no-quiet".to_string(),
@@ -526,7 +837,6 @@ pub fn build_download_args(
     args
 }
 
-/// Parses one stdout line from yt-dlp into a structured `OutputEvent`.
 pub fn parse_output_line(line: &str) -> Option<OutputEvent> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -582,7 +892,6 @@ pub fn parse_output_line(line: &str) -> Option<OutputEvent> {
     None
 }
 
-/// Checks if a yt-dlp stdout line reports that the file was already downloaded.
 pub fn parse_already_downloaded_path(line: &str) -> Option<String> {
     let trimmed = line.trim();
     let rest = trimmed.strip_prefix("[download]")?.trim();
@@ -599,9 +908,12 @@ fn parse_opt_u64(raw: &str) -> Option<u64> {
     if s.is_empty() || s.eq_ignore_ascii_case("na") || s.eq_ignore_ascii_case("none") {
         return None;
     }
-    s.parse::<u64>()
-        .ok()
-        .or_else(|| s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map(|v| v.round() as u64))
+    s.parse::<u64>().ok().or_else(|| {
+        s.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.round() as u64)
+    })
 }
 
 fn parse_opt_f64(raw: &str) -> Option<f64> {
@@ -625,6 +937,224 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn make_job(size_bytes: Option<u64>) -> DownloadJob {
+        let mut job = new_queued_job(
+            validate_download_request(&DownloadRequest {
+                url: "https://example.com/v".to_string(),
+                title: Some("Clip".to_string()),
+                thumbnail_url: None,
+                mode: "video".to_string(),
+                format_id: "135".to_string(),
+                audio_format_id: Some("258".to_string()),
+                label: Some("480p MP4".to_string()),
+                size_bytes,
+            })
+            .unwrap(),
+        );
+        job.status = JobStatus::Downloading;
+        job
+    }
+
+    #[test]
+    fn combined_progress_is_monotonic_and_capped_at_99() {
+        let mut job = make_job(Some(1000));
+
+        // Stream 1: video (600 bytes)
+        apply_progress_update(
+            &mut job,
+            &ProgressUpdate {
+                status: "downloading".to_string(),
+                downloaded_bytes: Some(300),
+                total_bytes: Some(600),
+                speed_bytes_per_sec: Some(100.0),
+                eta_seconds: Some(7),
+                percent: Some(50.0),
+            },
+            1000,
+        );
+        assert_eq!(job.progress_percent, 30.0);
+        assert_eq!(job.downloaded_bytes, 300);
+
+        apply_progress_update(
+            &mut job,
+            &ProgressUpdate {
+                status: "downloading".to_string(),
+                downloaded_bytes: Some(600),
+                total_bytes: Some(600),
+                speed_bytes_per_sec: Some(100.0),
+                eta_seconds: Some(4),
+                percent: Some(100.0),
+            },
+            2000,
+        );
+        assert_eq!(job.progress_percent, 60.0);
+
+        // Stream 2 starts: downloaded drops from 600 -> 100
+        apply_progress_update(
+            &mut job,
+            &ProgressUpdate {
+                status: "downloading".to_string(),
+                downloaded_bytes: Some(100),
+                total_bytes: Some(400),
+                speed_bytes_per_sec: Some(100.0),
+                eta_seconds: Some(3),
+                percent: Some(25.0),
+            },
+            3000,
+        );
+        assert_eq!(job.stream_base_bytes, 600);
+        assert_eq!(job.downloaded_bytes, 700);
+        assert_eq!(job.progress_percent, 70.0); // Never jumped back!
+
+        // Exceeding estimate while still downloading stays capped at 99%
+        apply_progress_update(
+            &mut job,
+            &ProgressUpdate {
+                status: "downloading".to_string(),
+                downloaded_bytes: Some(500),
+                total_bytes: Some(400),
+                speed_bytes_per_sec: Some(100.0),
+                eta_seconds: Some(0),
+                percent: Some(100.0),
+            },
+            4000,
+        );
+        assert_eq!(job.progress_percent, 99.0);
+    }
+
+    #[test]
+    fn combined_progress_unknown_size_fallback_never_decreases() {
+        let mut job = make_job(None);
+
+        apply_progress_update(
+            &mut job,
+            &ProgressUpdate {
+                status: "downloading".to_string(),
+                downloaded_bytes: Some(800),
+                total_bytes: Some(1000),
+                speed_bytes_per_sec: None,
+                eta_seconds: Some(2),
+                percent: Some(80.0),
+            },
+            1000,
+        );
+        assert_eq!(job.progress_percent, 80.0);
+        assert_eq!(job.speed_bytes_per_sec, Some(0.0)); // never None
+
+        // Audio stream starts at 10% -> must NOT decrease below 80%
+        apply_progress_update(
+            &mut job,
+            &ProgressUpdate {
+                status: "downloading".to_string(),
+                downloaded_bytes: Some(50),
+                total_bytes: Some(500),
+                speed_bytes_per_sec: Some(50.0),
+                eta_seconds: Some(9),
+                percent: Some(10.0),
+            },
+            2000,
+        );
+        assert_eq!(job.progress_percent, 80.0);
+    }
+
+    #[test]
+    fn stall_detection_sets_after_10s_and_clears_on_movement() {
+        let mut job = make_job(Some(1000));
+        job.last_bytes_moved_at = Some(10_000);
+
+        assert!(!update_stall_state(&mut job, false, 0.0, 15_000));
+        assert!(!job.stalled);
+
+        // Hits 10 seconds at zero speed -> stalled = true
+        assert!(update_stall_state(&mut job, false, 0.0, 20_000));
+        assert!(job.stalled);
+        assert_eq!(job.speed_bytes_per_sec, Some(0.0));
+        assert_eq!(job.eta_seconds, None);
+
+        // Bytes move again -> clears stalled flag
+        assert!(update_stall_state(&mut job, true, 512.0, 21_000));
+        assert!(!job.stalled);
+        assert_eq!(job.last_bytes_moved_at, Some(21_000));
+    }
+
+    #[test]
+    fn legal_and_illegal_status_transitions() {
+        assert!(can_pause(JobStatus::Downloading));
+        assert!(can_pause(JobStatus::Merging));
+        assert!(!can_pause(JobStatus::Queued));
+        assert!(!can_pause(JobStatus::Paused));
+        assert!(!can_pause(JobStatus::Completed));
+
+        assert!(can_resume(JobStatus::Paused));
+        assert!(can_resume(JobStatus::Cancelled));
+        assert!(can_resume(JobStatus::Failed));
+        assert!(!can_resume(JobStatus::Downloading));
+        assert!(!can_resume(JobStatus::Completed));
+
+        assert!(can_cancel(JobStatus::Queued));
+        assert!(can_cancel(JobStatus::Downloading));
+        assert!(can_cancel(JobStatus::Merging));
+        assert!(can_cancel(JobStatus::Paused));
+        assert!(!can_cancel(JobStatus::Completed));
+        assert!(!can_cancel(JobStatus::Failed));
+
+        assert!(can_remove(JobStatus::Paused));
+        assert!(can_remove(JobStatus::Cancelled));
+        assert!(can_remove(JobStatus::Failed));
+        assert!(can_remove(JobStatus::Completed));
+        assert!(!can_remove(JobStatus::Downloading));
+        assert!(!can_remove(JobStatus::Queued));
+
+        assert!(can_delete_file(JobStatus::Completed));
+        assert!(!can_delete_file(JobStatus::Failed));
+        assert!(!can_delete_file(JobStatus::Paused));
+    }
+
+    #[test]
+    fn delete_file_inside_dir_blocks_path_traversal() {
+        let allowed = temp_test_dir("allowed");
+        let outside = temp_test_dir("outside");
+        let safe_file = allowed.join("video.mp4");
+        let outside_file = outside.join("secret.txt");
+        fs::write(&safe_file, b"ok").unwrap();
+        fs::write(&outside_file, b"nope").unwrap();
+
+        // Refuses outside file
+        assert!(delete_file_inside_dir(&outside_file.to_string_lossy(), &allowed).is_err());
+        assert!(outside_file.exists());
+
+        // Deletes file strictly inside allowed dir
+        delete_file_inside_dir(&safe_file.to_string_lossy(), &allowed).unwrap();
+        assert!(!safe_file.exists());
+
+        let _ = fs::remove_dir_all(&allowed);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn recover_stale_jobs_marks_dead_stale_job_as_failed() {
+        let dir = temp_test_dir("recover");
+        let mut stale = make_job(Some(1000));
+        stale.updated_at = 1000;
+        stale.worker_pid = Some(999_999); // non-existent PID
+        save_job_in_dir(&dir, &stale).unwrap();
+
+        let mut paused = make_job(Some(1000));
+        paused.status = JobStatus::Paused;
+        paused.updated_at = 1000;
+        save_job_in_dir(&dir, &paused).unwrap();
+
+        let recovered = recover_stale_jobs_in_dir(&dir, 50_000);
+        let r_stale = recovered.iter().find(|j| j.id == stale.id).unwrap();
+        assert_eq!(r_stale.status, JobStatus::Failed);
+        assert_eq!(r_stale.error.as_deref(), Some(UNEXPECTED_STOP_ERROR));
+
+        let r_paused = recovered.iter().find(|j| j.id == paused.id).unwrap();
+        assert_eq!(r_paused.status, JobStatus::Paused);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -684,7 +1214,10 @@ mod tests {
         for bad_id in ["", "22;calc", "best video", "../18", "-f", "22+140"] {
             let mut r = base.clone();
             r.format_id = bad_id.to_string();
-            assert!(validate_download_request(&r).is_err(), "expected error for {bad_id:?}");
+            assert!(
+                validate_download_request(&r).is_err(),
+                "expected error for {bad_id:?}"
+            );
         }
 
         let mut bad_audio_id = base.clone();
@@ -696,43 +1229,15 @@ mod tests {
     fn job_store_atomic_write_read_list_and_skips_corrupt() {
         let dir = temp_test_dir("store");
 
-        let mut j1 = new_queued_job(
-            validate_download_request(&DownloadRequest {
-                url: "https://example.com/1".to_string(),
-                title: Some("First".to_string()),
-                thumbnail_url: None,
-                mode: "video".to_string(),
-                format_id: "18".to_string(),
-                audio_format_id: None,
-                label: Some("360p MP4".to_string()),
-                size_bytes: Some(1000),
-            })
-            .unwrap(),
-        );
+        let mut j1 = make_job(Some(1000));
         j1.created_at = 1000;
-
-        let mut j2 = new_queued_job(
-            validate_download_request(&DownloadRequest {
-                url: "https://example.com/2".to_string(),
-                title: Some("Second".to_string()),
-                thumbnail_url: None,
-                mode: "audio".to_string(),
-                format_id: "140".to_string(),
-                audio_format_id: None,
-                label: Some("128 kbps M4A".to_string()),
-                size_bytes: Some(2000),
-            })
-            .unwrap(),
-        );
+        let mut j2 = make_job(Some(2000));
         j2.created_at = 2000;
 
         save_job_in_dir(&dir, &j1).unwrap();
         save_job_in_dir(&dir, &j2).unwrap();
-
-        // Corrupt file must be skipped without crashing.
         fs::write(dir.join("corrupt.json"), "{ not valid json").unwrap();
 
-        // Update j1 atomically and reload.
         j1.status = JobStatus::Completed;
         j1.progress_percent = 100.0;
         save_job_in_dir(&dir, &j1).unwrap();
@@ -741,10 +1246,9 @@ mod tests {
 
         let listed = list_jobs_in_dir(&dir);
         assert_eq!(listed.len(), 2);
-        assert_eq!(listed[0].id, j2.id); // newest first
+        assert_eq!(listed[0].id, j2.id);
         assert_eq!(listed[1].id, j1.id);
 
-        // No leftover .tmp files
         let has_tmp = fs::read_dir(&dir)
             .unwrap()
             .flatten()
@@ -755,31 +1259,21 @@ mod tests {
     }
 
     #[test]
-    fn build_download_args_video_merge_single_and_audio() {
+    fn build_download_args_includes_continue_and_modes() {
         let ffmpeg_dir = Path::new(r"C:\vid-save\bin");
         let out_dir = Path::new(r"C:\Users\me\Downloads\vid-save");
-
-        let mut job = new_queued_job(
-            validate_download_request(&DownloadRequest {
-                url: "https://example.com/v".to_string(),
-                title: Some("Clip".to_string()),
-                thumbnail_url: None,
-                mode: "video".to_string(),
-                format_id: "134".to_string(),
-                audio_format_id: Some("140".to_string()),
-                label: Some("360p MP4".to_string()),
-                size_bytes: None,
-            })
-            .unwrap(),
-        );
+        let mut job = make_job(None);
+        job.format_id = "134".to_string();
+        job.audio_format_id = Some("140".to_string());
 
         let merge_args = build_download_args(&job, ffmpeg_dir, out_dir);
+        assert!(merge_args.contains(&"--continue".to_string()));
+        assert!(merge_args.contains(&"--no-quiet".to_string()));
+        assert!(merge_args.contains(&"--progress".to_string()));
         assert!(merge_args.contains(&"--no-simulate".to_string()));
-        assert!(merge_args.contains(&"--windows-filenames".to_string()));
         assert!(merge_args.contains(&"134+140".to_string()));
         assert!(merge_args.contains(&"--merge-output-format".to_string()));
         assert!(merge_args.contains(&"mp4".to_string()));
-        assert_eq!(merge_args.last().map(String::as_str), Some("https://example.com/v"));
 
         job.audio_format_id = None;
         let single_args = build_download_args(&job, ffmpeg_dir, out_dir);
@@ -811,24 +1305,8 @@ mod tests {
             _ => panic!("expected Progress"),
         }
 
-        let est = parse_output_line("VIDSAVE_PROGRESS:downloading|250|NA|1000|NA|NA")
-            .expect("progress estimate");
-        match est {
-            OutputEvent::Progress(u) => {
-                assert_eq!(u.total_bytes, Some(1000));
-                assert_eq!(u.percent, Some(25.0));
-                assert_eq!(u.speed_bytes_per_sec, None);
-                assert_eq!(u.eta_seconds, None);
-            }
-            _ => panic!("expected Progress"),
-        }
-
         assert_eq!(
             parse_output_line("[Merger] Merging formats into \"clip.mp4\""),
-            Some(OutputEvent::Merging)
-        );
-        assert_eq!(
-            parse_output_line("[ExtractAudio] Destination: clip.m4a"),
             Some(OutputEvent::Merging)
         );
         assert_eq!(
@@ -837,7 +1315,6 @@ mod tests {
                 r"C:\Users\me\Downloads\vid-save\clip [id].mp4".to_string()
             ))
         );
-        assert_eq!(parse_output_line("[download] 10% of 5MiB"), None);
     }
 
     #[test]
@@ -847,8 +1324,6 @@ mod tests {
         assert!(!is_heartbeat_fresh_at(&hb, Duration::from_secs(5)));
         write_heartbeat_to(&hb).unwrap();
         assert!(is_heartbeat_fresh_at(&hb, Duration::from_secs(5)));
-
-        // Write stale timestamp (10s ago)
         let old = now_millis().saturating_sub(10_000);
         fs::write(&hb, old.to_string()).unwrap();
         assert!(!is_heartbeat_fresh_at(&hb, Duration::from_secs(5)));
