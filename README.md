@@ -2,7 +2,7 @@
 
 A Windows video downloader for common social platforms (YouTube, Instagram, Facebook) combining a lightweight Chromium extension with a native Windows desktop download manager.
 
-> **Version:** `1.0.0` (Milestone 7C — Downloads tabs & Settings/About cleanup). See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/RELEASE.md](docs/RELEASE.md).
+> **Version:** `1.0.0` (Milestone 7D — unified dark theme & final UI polish). See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Tech Stack
 
@@ -27,6 +27,7 @@ A Windows video downloader for common social platforms (YouTube, Instagram, Face
 - **Standalone Home page:** Paste or click **Paste** to insert a video URL, click **Fetch Video File**, choose **Video / Audio** and quality (same segmented selector and chip dropdown as the popup), and click **Download** directly from the desktop app — no browser extension required.
 - **Downloads page tabs:** Organizes jobs newest-first into **Downloading** (`queued`, `downloading`, `merging`, `paused`), **Finished** (`completed`), and **Failed** (`failed`, `cancelled`) with live count badges, keyboard-accessible tabs, inline speed/ETA/progress bars, per-tab empty states, and **Clear completed** when finished jobs exist.
 - **Sidebar navigation:** **Home** and **Downloads** at top; **View Folder** (action), **Settings** (sectioned cards), and **About** (app info, credits, links, and **Updates**) pinned at the bottom (`1100×760` default, `900×620` min).
+- **UI & theme:** Native Windows title bar only, shared dark design tokens (`#1e2020` family, `#131313` dividers, violet accent, green fetch action, `prefers-reduced-motion` support) across both the desktop app and extension popup.
 - **App updates:** **About → Updates** checks `https://github.com/vishalv22/vid-save/releases/latest/download/latest.json` (requires a published GitHub release). Auto-check on startup is enabled by default and shows a subtle dot on **About** in the sidebar when an update is available.
 - **Updating `yt-dlp`:** **Settings → yt-dlp download engine → Update yt-dlp** runs `-U` on the writable `%LOCALAPPDATA%\vid-save\native-host\yt-dlp.exe` copy only (disabled while downloads are active). Never modifies the app install directory.
 - **Extension updates:** Reload the unpacked extension from `chrome://extensions` after an app upgrade that changes `extension/`.
