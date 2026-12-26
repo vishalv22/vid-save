@@ -7,6 +7,15 @@ import {
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import {
+  chooseDefaultDownloadsTab,
+  filterJobsForTab,
+  formatDateAdded,
+  getEmptyStateForTab,
+  getNextTabForKey,
+  getTabCounts,
+  type DownloadTab,
+} from "./downloads-logic.js";
+import {
   DEFAULT_PAGE,
   buildDownloadButtonLabel,
   buildHomeDownloadPayload,
@@ -64,6 +73,7 @@ interface DownloadJob {
   created_at: number;
   updated_at: number;
   stalled?: boolean;
+  duration_seconds?: number | null;
 }
 
 interface Settings {
@@ -144,38 +154,37 @@ function formatEta(seconds: number | null): string {
 
 function buildMetaLine(job: DownloadJob): string {
   const parts: string[] = [job.label];
-  const pct = Math.max(0, Math.min(100, job.progress_percent || 0));
-
-  if (job.status === "completed") {
-    parts.push("100%");
-    if (job.total_bytes !== null) parts.push(formatBytes(job.total_bytes));
-    return parts.join(" • ");
-  }
-
-  if (
-    job.status === "downloading" ||
-    job.status === "merging" ||
-    job.status === "paused" ||
-    job.status === "cancelled" ||
-    job.status === "failed"
-  ) {
-    parts.push(`${pct.toFixed(1)}%`);
-  }
 
   if (job.total_bytes !== null) {
-    parts.push(`${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`);
+    if (job.status === "completed") {
+      parts.push(formatBytes(job.total_bytes));
+    } else {
+      parts.push(`${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`);
+    }
   } else if (job.downloaded_bytes > 0) {
     parts.push(formatBytes(job.downloaded_bytes));
+  } else {
+    parts.push("size unknown");
   }
 
-  if (
-    job.status === "downloading" ||
-    job.status === "paused" ||
-    job.status === "merging"
-  ) {
-    const speed = job.status === "downloading" && !job.stalled ? job.speed_bytes_per_sec : 0;
-    parts.push(formatSpeed(speed));
+  const added = formatDateAdded(job.created_at);
+  if (added) {
+    parts.push(added);
   }
+
+  return parts.join(" • ");
+}
+
+function buildProgressStatsLine(job: DownloadJob): string {
+  const pct =
+    job.status === "completed"
+      ? 100
+      : Math.max(0, Math.min(100, job.progress_percent || 0));
+  const parts: string[] = [`${pct.toFixed(1)}%`];
+
+  const speed =
+    job.status === "downloading" && !job.stalled ? job.speed_bytes_per_sec : 0;
+  parts.push(formatSpeed(speed));
 
   if (job.status === "downloading" && !job.stalled) {
     const eta = formatEta(job.eta_seconds);
@@ -183,6 +192,59 @@ function buildMetaLine(job: DownloadJob): string {
   }
 
   return parts.join(" • ");
+}
+
+function createEmptyTabIcon(tab: DownloadTab): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "30");
+  svg.setAttribute("height", "30");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+
+  if (tab === "finished") {
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circle.setAttribute("cx", "12");
+    circle.setAttribute("cy", "12");
+    circle.setAttribute("r", "9");
+    const check = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    check.setAttribute("points", "8.5 12.5 11 15 15.5 9.5");
+    svg.appendChild(circle);
+    svg.appendChild(check);
+  } else if (tab === "failed") {
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circle.setAttribute("cx", "12");
+    circle.setAttribute("cy", "12");
+    circle.setAttribute("r", "9");
+    const line1 = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line1.setAttribute("x1", "12");
+    line1.setAttribute("y1", "8");
+    line1.setAttribute("x2", "12");
+    line1.setAttribute("y2", "12.5");
+    const line2 = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line2.setAttribute("x1", "12");
+    line2.setAttribute("y1", "16");
+    line2.setAttribute("x2", "12.01");
+    line2.setAttribute("y2", "16");
+    svg.appendChild(circle);
+    svg.appendChild(line1);
+    svg.appendChild(line2);
+  } else {
+    const path1 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path1.setAttribute("d", "M12 3v12");
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    poly.setAttribute("points", "7 10 12 15 17 10");
+    const path2 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path2.setAttribute("d", "M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2");
+    svg.appendChild(path1);
+    svg.appendChild(poly);
+    svg.appendChild(path2);
+  }
+
+  return svg;
 }
 
 function makeButton(
@@ -311,8 +373,16 @@ window.addEventListener("DOMContentLoaded", () => {
 
   // Downloads page
   const clearCompletedBtn = document.getElementById("clear-completed-btn") as HTMLButtonElement;
-  const openFolderBtn = document.getElementById("open-folder-btn") as HTMLButtonElement;
+  const tabDownloadingBtn = document.getElementById("tab-downloading") as HTMLButtonElement;
+  const tabFinishedBtn = document.getElementById("tab-finished") as HTMLButtonElement;
+  const tabFailedBtn = document.getElementById("tab-failed") as HTMLButtonElement;
+  const tabCountDownloading = document.getElementById("tab-count-downloading") as HTMLSpanElement;
+  const tabCountFinished = document.getElementById("tab-count-finished") as HTMLSpanElement;
+  const tabCountFailed = document.getElementById("tab-count-failed") as HTMLSpanElement;
+  const downloadsTabPanel = document.getElementById("downloads-tabpanel") as HTMLDivElement;
   const emptyState = document.getElementById("empty-state") as HTMLElement;
+  const emptyIcon = document.getElementById("empty-icon") as HTMLDivElement;
+  const emptyText = document.getElementById("empty-text") as HTMLParagraphElement;
   const jobsList = document.getElementById("jobs-list") as HTMLUListElement;
 
   // Settings page
@@ -354,6 +424,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const restartCancelBtn = document.getElementById("restart-cancel-btn") as HTMLButtonElement;
 
   let latestJobs: DownloadJob[] = [];
+  let activeDownloadsTab: DownloadTab = "downloading";
   let appInfo: AppInfo | null = null;
   let extInfo: ExtensionSetupInfo | null = null;
   let isUpdatingYtdlp = false;
@@ -400,11 +471,45 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     if (next === "downloads") {
+      setDownloadsTab(chooseDefaultDownloadsTab(latestJobs), false);
       clearCompletedBtn.hidden = !latestJobs.some((j) => j.status === "completed");
     } else if (next === "settings") {
       void refreshNotificationStatus();
       void refreshYtdlpInfo();
     }
+  }
+
+  const downloadTabButtons: Array<{ tab: DownloadTab; btn: HTMLButtonElement; countEl: HTMLSpanElement }> = [
+    { tab: "downloading", btn: tabDownloadingBtn, countEl: tabCountDownloading },
+    { tab: "finished", btn: tabFinishedBtn, countEl: tabCountFinished },
+    { tab: "failed", btn: tabFailedBtn, countEl: tabCountFailed },
+  ];
+
+  function setDownloadsTab(tab: DownloadTab, focusBtn = false) {
+    activeDownloadsTab = tab;
+    for (const item of downloadTabButtons) {
+      const selected = item.tab === tab;
+      item.btn.setAttribute("aria-selected", String(selected));
+      item.btn.tabIndex = selected ? 0 : -1;
+      if (selected) {
+        downloadsTabPanel.setAttribute("aria-labelledby", item.btn.id);
+        if (focusBtn) {
+          item.btn.focus();
+        }
+      }
+    }
+    renderJobs(latestJobs);
+  }
+
+  for (const item of downloadTabButtons) {
+    item.btn.addEventListener("click", () => setDownloadsTab(item.tab, false));
+    item.btn.addEventListener("keydown", (e) => {
+      const nextTab = getNextTabForKey(activeDownloadsTab, e.key);
+      if (nextTab) {
+        e.preventDefault();
+        setDownloadsTab(nextTab, true);
+      }
+    });
   }
 
   for (const item of navButtons) {
@@ -1261,8 +1366,6 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  openFolderBtn.addEventListener("click", openDownloadsFolder);
-
   clearCompletedBtn.addEventListener("click", async () => {
     if (isClearingCompleted) return;
     isClearingCompleted = true;
@@ -1300,7 +1403,7 @@ window.addEventListener("DOMContentLoaded", () => {
       img.referrerPolicy = "no-referrer";
       img.src = job.thumbnail_url;
       img.addEventListener("error", () => {
-        thumbWrap.innerHTML = "";
+        thumbWrap.textContent = "";
         const fallback = document.createElement("span");
         fallback.className = "job-thumb-fallback";
         fallback.textContent = job.mode;
@@ -1312,6 +1415,13 @@ window.addEventListener("DOMContentLoaded", () => {
       fallback.className = "job-thumb-fallback";
       fallback.textContent = job.mode;
       thumbWrap.appendChild(fallback);
+    }
+    const durText = formatDuration(job.duration_seconds);
+    if (durText) {
+      const durBadge = document.createElement("span");
+      durBadge.className = "duration-badge";
+      durBadge.textContent = durText;
+      thumbWrap.appendChild(durBadge);
     }
     li.appendChild(thumbWrap);
 
@@ -1337,6 +1447,9 @@ window.addEventListener("DOMContentLoaded", () => {
     meta.textContent = buildMetaLine(job);
     body.appendChild(meta);
 
+    const progressRow = document.createElement("div");
+    progressRow.className = "job-progress-row";
+
     const track = document.createElement("div");
     track.className = "progress-track";
     const fill = document.createElement("div");
@@ -1347,7 +1460,14 @@ window.addEventListener("DOMContentLoaded", () => {
         : Math.max(0, Math.min(100, job.progress_percent || 0));
     fill.style.width = `${pct}%`;
     track.appendChild(fill);
-    body.appendChild(track);
+    progressRow.appendChild(track);
+
+    const stats = document.createElement("span");
+    stats.className = "job-progress-stats";
+    stats.textContent = buildProgressStatsLine(job);
+    progressRow.appendChild(stats);
+
+    body.appendChild(progressRow);
 
     if (job.status === "downloading" && job.stalled) {
       const warn = document.createElement("p");
@@ -1474,9 +1594,26 @@ window.addEventListener("DOMContentLoaded", () => {
   function renderJobs(jobs: DownloadJob[]) {
     latestJobs = jobs;
     syncYtdlpButtonState();
-    const hasCompleted = jobs.some((j) => j.status === "completed");
+
+    const counts = getTabCounts(jobs);
+    for (const item of downloadTabButtons) {
+      const count = counts[item.tab];
+      item.countEl.textContent = String(count);
+      item.countEl.hidden = count === 0;
+    }
+
+    const hasCompleted = counts.finished > 0;
     clearCompletedBtn.hidden = currentPage !== "downloads" || !hasCompleted;
-    emptyState.hidden = jobs.length > 0;
+
+    const visibleJobs = filterJobsForTab(jobs, activeDownloadsTab);
+    if (visibleJobs.length === 0) {
+      emptyIcon.textContent = "";
+      emptyIcon.appendChild(createEmptyTabIcon(activeDownloadsTab));
+      emptyText.textContent = getEmptyStateForTab(activeDownloadsTab);
+      emptyState.hidden = false;
+    } else {
+      emptyState.hidden = true;
+    }
 
     const activeIds = new Set(jobs.map((j) => j.id));
     for (const id of pendingConfirm.keys()) {
@@ -1486,9 +1623,9 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!activeIds.has(id)) cardErrors.delete(id);
     }
 
-    jobsList.innerHTML = "";
+    jobsList.textContent = "";
     const frag = document.createDocumentFragment();
-    for (const job of jobs) {
+    for (const job of visibleJobs) {
       frag.appendChild(createJobCard(job));
     }
     jobsList.appendChild(frag);

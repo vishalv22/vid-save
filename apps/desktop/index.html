@@ -311,78 +311,139 @@
               </div>
             </section>
 
-            <!-- DOWNLOADS VIEW (moved as-is; tabs redesign is 7C) -->
-            <section id="downloads-view" class="page-view" aria-label="Downloads" hidden>
-              <div class="page-header">
-                <h1 class="page-title">Downloads</h1>
-                <div class="header-actions">
-                  <button id="clear-completed-btn" type="button" class="btn-secondary" hidden>
-                    Clear completed
+            <!-- DOWNLOADS VIEW -->
+            <section id="downloads-view" class="page-view downloads-view" aria-label="Downloads" hidden>
+              <div class="downloads-sticky-top">
+                <div class="page-header">
+                  <h1 class="page-title">Downloads</h1>
+                  <div class="header-actions">
+                    <button id="clear-completed-btn" type="button" class="btn-secondary" hidden>
+                      Clear completed
+                    </button>
+                  </div>
+                </div>
+
+                <div class="tablist" role="tablist" aria-label="Download status">
+                  <button
+                    id="tab-downloading"
+                    type="button"
+                    class="tab-btn"
+                    role="tab"
+                    aria-selected="true"
+                    tabindex="0"
+                    data-tab="downloading"
+                  >
+                    <span>Downloading</span>
+                    <span id="tab-count-downloading" class="tab-count" hidden>0</span>
                   </button>
-                  <button id="open-folder-btn" type="button" class="btn-secondary">
-                    Open folder
+                  <button
+                    id="tab-finished"
+                    type="button"
+                    class="tab-btn"
+                    role="tab"
+                    aria-selected="false"
+                    tabindex="-1"
+                    data-tab="finished"
+                  >
+                    <span>Finished</span>
+                    <span id="tab-count-finished" class="tab-count" hidden>0</span>
+                  </button>
+                  <button
+                    id="tab-failed"
+                    type="button"
+                    class="tab-btn"
+                    role="tab"
+                    aria-selected="false"
+                    tabindex="-1"
+                    data-tab="failed"
+                  >
+                    <span>Failed</span>
+                    <span id="tab-count-failed" class="tab-count" hidden>0</span>
                   </button>
                 </div>
               </div>
 
-              <section id="empty-state" class="empty-state" hidden>
-                <p class="empty-title">No downloads yet</p>
-                <p class="empty-text">
-                  Paste a link on Home or click the vid-save extension icon in your browser to start a download.
-                </p>
-              </section>
+              <div
+                id="downloads-tabpanel"
+                class="downloads-tabpanel"
+                role="tabpanel"
+                aria-labelledby="tab-downloading"
+              >
+                <section id="empty-state" class="empty-state" hidden>
+                  <div id="empty-icon" class="empty-icon" aria-hidden="true"></div>
+                  <p id="empty-text" class="empty-text"></p>
+                </section>
 
-              <ul id="jobs-list" class="jobs-list" aria-label="Download jobs"></ul>
+                <ul id="jobs-list" class="jobs-list" aria-label="Download jobs"></ul>
+              </div>
             </section>
 
-            <!-- SETTINGS VIEW (updates moved to About so no duplication) -->
+            <!-- SETTINGS VIEW (sectioned cards; Updates stays in About only) -->
             <section id="settings-view" class="page-view" aria-label="Settings" hidden>
               <div class="page-header">
                 <h1 class="page-title">Settings</h1>
               </div>
 
-              <div class="settings-card">
-                <div class="settings-row">
-                  <div class="settings-label-group">
-                    <label for="download-dir-input" class="settings-label">Download folder</label>
-                    <p class="settings-hint">Where new downloads are saved. Existing completed jobs keep their recorded path.</p>
+              <div class="section-cards">
+                <section class="settings-card" aria-labelledby="settings-heading-folder">
+                  <div class="settings-row">
+                    <div class="settings-label-group">
+                      <h2 id="settings-heading-folder" class="settings-section-title">Download folder</h2>
+                      <p class="settings-hint">Where new downloads are saved. Existing completed jobs keep their recorded path.</p>
+                    </div>
+                    <div class="folder-controls">
+                      <input
+                        id="download-dir-input"
+                        type="text"
+                        class="text-input"
+                        aria-label="Download folder path"
+                        spellcheck="false"
+                      />
+                      <button id="browse-dir-btn" type="button" class="btn-secondary">Browse…</button>
+                      <button id="reset-dir-btn" type="button" class="btn-secondary">Reset to default</button>
+                    </div>
                   </div>
-                  <div class="folder-controls">
-                    <input
-                      id="download-dir-input"
-                      type="text"
-                      class="text-input"
-                      spellcheck="false"
-                    />
-                    <button id="browse-dir-btn" type="button" class="btn-secondary">Browse…</button>
-                    <button id="reset-dir-btn" type="button" class="btn-secondary">Reset to default</button>
-                  </div>
-                </div>
+                </section>
 
-                <div class="settings-toggle-row">
-                  <div class="settings-label-group">
-                    <label for="notifications-toggle" class="settings-label">Notifications</label>
-                    <p id="notification-status" class="settings-hint">
-                      Notify when a download completes or fails.
-                    </p>
-                  </div>
-                  <input id="notifications-toggle" type="checkbox" class="toggle-checkbox" />
-                </div>
+                <section class="settings-card" aria-labelledby="settings-heading-general">
+                  <h2 id="settings-heading-general" class="settings-section-title">General</h2>
 
-                <div class="settings-toggle-row">
-                  <div class="settings-label-group">
-                    <label for="tray-toggle" class="settings-label">Minimize to tray</label>
-                    <p class="settings-hint">
-                      Closing the window hides vid-save to the system tray instead of quitting.
-                    </p>
+                  <div class="settings-toggle-row no-top-border">
+                    <div class="settings-label-group">
+                      <label for="notifications-toggle" class="settings-label">Notifications</label>
+                      <p id="notification-status" class="settings-hint">
+                        Notify when a download completes or fails.
+                      </p>
+                    </div>
+                    <input id="notifications-toggle" type="checkbox" class="toggle-checkbox" />
                   </div>
-                  <input id="tray-toggle" type="checkbox" class="toggle-checkbox" />
-                </div>
 
-                <!-- Browser extension setup -->
-                <div id="settings-extension-section" class="settings-section-divider" tabindex="-1">
+                  <div class="settings-toggle-row">
+                    <div class="settings-label-group">
+                      <label for="tray-toggle" class="settings-label">Minimize to tray</label>
+                      <p class="settings-hint">
+                        Closing the window hides vid-save to the system tray instead of quitting.
+                      </p>
+                    </div>
+                    <input id="tray-toggle" type="checkbox" class="toggle-checkbox" />
+                  </div>
+                </section>
+
+                <section class="settings-card" aria-labelledby="settings-heading-ytdlp">
+                  <div class="settings-inline-row">
+                    <div class="settings-label-group">
+                      <h2 id="settings-heading-ytdlp" class="settings-section-title">yt-dlp download engine</h2>
+                      <p id="ytdlp-version-text" class="settings-hint">Checking installed version…</p>
+                    </div>
+                    <button id="update-ytdlp-btn" type="button" class="btn-secondary">Update yt-dlp</button>
+                  </div>
+                  <p id="ytdlp-status-msg" class="settings-hint" role="status" aria-live="polite" hidden></p>
+                  <p id="ytdlp-error-msg" class="job-error" role="alert" hidden></p>
+                </section>
+
+                <section id="settings-extension-section" class="settings-card" aria-labelledby="settings-heading-extension" tabindex="-1">
                   <div class="settings-label-group">
-                    <span class="settings-label">Browser extension</span>
+                    <h2 id="settings-heading-extension" class="settings-section-title">Browser extension</h2>
                     <p class="settings-hint">
                       Installed manually because Chromium browsers do not allow silent extension installs.
                     </p>
@@ -394,24 +455,11 @@
                     <li>Confirm the extension ID is <code id="settings-ext-id">nclphdaahecnbcgggmloenilacidajbg</code>.</li>
                   </ol>
                   <div class="folder-controls">
-                    <input id="settings-ext-dir" type="text" class="text-input mono" readonly />
+                    <input id="settings-ext-dir" type="text" class="text-input mono" aria-label="Bundled extension folder path" readonly />
                     <button id="settings-open-ext-btn" type="button" class="btn-secondary">Open extension folder</button>
                     <button id="settings-copy-ext-btn" type="button" class="btn-secondary">Copy path</button>
                   </div>
-                </div>
-
-                <!-- yt-dlp maintenance -->
-                <div class="settings-section-divider">
-                  <div class="settings-inline-row">
-                    <div class="settings-label-group">
-                      <span class="settings-label">yt-dlp download engine</span>
-                      <p id="ytdlp-version-text" class="settings-hint">Checking installed version…</p>
-                    </div>
-                    <button id="update-ytdlp-btn" type="button" class="btn-secondary">Update yt-dlp</button>
-                  </div>
-                  <p id="ytdlp-status-msg" class="settings-hint" role="status" aria-live="polite" hidden></p>
-                  <p id="ytdlp-error-msg" class="job-error" role="alert" hidden></p>
-                </div>
+                </section>
 
                 <div class="settings-footer">
                   <p id="settings-feedback" class="settings-feedback" role="status" aria-live="polite" hidden></p>
@@ -420,48 +468,50 @@
               </div>
             </section>
 
-            <!-- ABOUT VIEW (hosts app info, links, credits & update controls) -->
+            <!-- ABOUT VIEW (single location for app info, credits, links & updates) -->
             <section id="about-view" class="page-view" aria-label="About" hidden>
               <div class="page-header">
                 <h1 class="page-title">About</h1>
               </div>
 
-              <div class="settings-card about-card">
-                <div class="about-hero">
-                  <img src="/vid-save-logo.png" alt="" class="about-logo" width="48" height="48" />
-                  <div class="settings-label-group">
-                    <h2 id="about-app-name" class="about-title">vid-save</h2>
-                    <p id="about-version-text" class="settings-hint">Version 1.0.0</p>
+              <div class="section-cards">
+                <section class="settings-card about-card" aria-label="Application information">
+                  <div class="about-hero">
+                    <img src="/vid-save-logo.png" alt="" class="about-logo" width="48" height="48" />
+                    <div class="settings-label-group">
+                      <h2 id="about-app-name" class="about-title">vid-save</h2>
+                      <p id="about-version-text" class="settings-hint">Version 1.0.0</p>
+                      <p class="about-desc">Windows video downloader pairing a Chromium extension with a native desktop download manager.</p>
+                    </div>
                   </div>
-                </div>
 
-                <p id="about-credits-text" class="settings-hint">
-                  Uses yt-dlp (Unlicense) and FFmpeg (GPLv3+, FFmpeg-Builds/FFmpeg-Builds).
-                </p>
+                  <p id="about-credits-text" class="settings-hint">
+                    Uses yt-dlp (Unlicense) and FFmpeg (GPLv3+, FFmpeg-Builds/FFmpeg-Builds).
+                  </p>
 
-                <div class="about-links">
-                  <button id="about-instagram-btn" type="button" class="btn-secondary social-btn">
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
-                      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
-                      <line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>
-                    </svg>
-                    <span>Instagram · @vishalv22_22</span>
-                  </button>
+                  <div class="about-links">
+                    <button id="about-instagram-btn" type="button" class="btn-secondary social-btn">
+                      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
+                        <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
+                        <line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>
+                      </svg>
+                      <span>Instagram · @vishalv22_22</span>
+                    </button>
 
-                  <button id="about-github-btn" type="button" class="btn-secondary social-btn">
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" stroke="none" aria-hidden="true">
-                      <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"></path>
-                    </svg>
-                    <span>GitHub · vishalv22</span>
-                  </button>
-                </div>
+                    <button id="about-github-btn" type="button" class="btn-secondary social-btn">
+                      <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" stroke="none" aria-hidden="true">
+                        <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"></path>
+                      </svg>
+                      <span>GitHub · vishalv22</span>
+                    </button>
+                  </div>
+                </section>
 
-                <!-- Updates (moved here from Settings; single location) -->
-                <div class="settings-section-divider">
+                <section class="settings-card" aria-labelledby="about-heading-updates">
                   <div class="settings-inline-row">
                     <div class="settings-label-group">
-                      <span class="settings-label">Updates</span>
+                      <h2 id="about-heading-updates" class="settings-section-title">Updates</h2>
                       <p class="settings-hint">Check GitHub Releases for signed vid-save updates.</p>
                     </div>
                     <div class="header-actions">
@@ -494,7 +544,7 @@
                       <button id="restart-cancel-btn" type="button" class="btn-secondary">Cancel</button>
                     </div>
                   </div>
-                </div>
+                </section>
               </div>
             </section>
           </div>
