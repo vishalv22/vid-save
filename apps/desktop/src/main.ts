@@ -41,6 +41,13 @@ interface Settings {
   download_dir: string;
   notifications_enabled: boolean;
   minimize_to_tray: boolean;
+  extension_guide_dismissed: boolean;
+}
+
+interface ExtensionSetupInfo {
+  extension_id: string;
+  extension_dir: string;
+  show_first_launch: boolean;
 }
 
 interface AppInfo {
@@ -168,12 +175,26 @@ window.addEventListener("DOMContentLoaded", () => {
   const settingsError = document.getElementById("settings-error") as HTMLParagraphElement;
   const footerText = document.getElementById("footer-text") as HTMLSpanElement;
 
+  const firstLaunchGuide = document.getElementById("first-launch-guide") as HTMLElement;
+  const dismissGuideBtn = document.getElementById("dismiss-guide-btn") as HTMLButtonElement;
+  const guideExtId = document.getElementById("guide-ext-id") as HTMLElement;
+  const guideExtDir = document.getElementById("guide-ext-dir") as HTMLInputElement;
+  const guideOpenExtBtn = document.getElementById("guide-open-ext-btn") as HTMLButtonElement;
+  const guideCopyExtBtn = document.getElementById("guide-copy-ext-btn") as HTMLButtonElement;
+
+  const settingsExtId = document.getElementById("settings-ext-id") as HTMLElement;
+  const settingsExtDir = document.getElementById("settings-ext-dir") as HTMLInputElement;
+  const settingsOpenExtBtn = document.getElementById("settings-open-ext-btn") as HTMLButtonElement;
+  const settingsCopyExtBtn = document.getElementById("settings-copy-ext-btn") as HTMLButtonElement;
+
   let latestJobs: DownloadJob[] = [];
   let appInfo: AppInfo | null = null;
+  let extInfo: ExtensionSetupInfo | null = null;
   let currentSettings: Settings = {
     download_dir: "",
     notifications_enabled: true,
     minimize_to_tray: true,
+    extension_guide_dismissed: false,
   };
 
   function showSavedFeedback() {
@@ -254,8 +275,61 @@ window.addEventListener("DOMContentLoaded", () => {
       showSettingsError(typeof err === "string" ? err : String(err));
     }
 
+    try {
+      extInfo = await invoke<ExtensionSetupInfo>("get_extension_setup_info");
+      guideExtId.textContent = extInfo.extension_id;
+      guideExtDir.value = extInfo.extension_dir;
+      settingsExtId.textContent = extInfo.extension_id;
+      settingsExtDir.value = extInfo.extension_dir;
+      firstLaunchGuide.hidden = !extInfo.show_first_launch;
+    } catch {
+      firstLaunchGuide.hidden = true;
+    }
+
     await refreshNotificationStatus();
   }
+
+  async function openExtensionFolder() {
+    errorBanner.hidden = true;
+    try {
+      await invoke("open_extension_folder");
+    } catch (err) {
+      const msg = typeof err === "string" ? err : String(err);
+      if (showingSettings) showSettingsError(msg);
+      else {
+        errorBanner.textContent = msg;
+        errorBanner.hidden = false;
+      }
+    }
+  }
+
+  async function copyExtensionPath(btn: HTMLButtonElement) {
+    const dir = extInfo?.extension_dir;
+    if (!dir) return;
+    try {
+      await navigator.clipboard.writeText(dir);
+      const original = btn.textContent;
+      btn.textContent = "Copied";
+      window.setTimeout(() => {
+        btn.textContent = original;
+      }, 1500);
+    } catch {
+      const target = showingSettings ? settingsExtDir : guideExtDir;
+      target.select();
+    }
+  }
+
+  guideOpenExtBtn.addEventListener("click", () => void openExtensionFolder());
+  settingsOpenExtBtn.addEventListener("click", () => void openExtensionFolder());
+  guideCopyExtBtn.addEventListener("click", () => void copyExtensionPath(guideCopyExtBtn));
+  settingsCopyExtBtn.addEventListener("click", () => void copyExtensionPath(settingsCopyExtBtn));
+  dismissGuideBtn.addEventListener("click", async () => {
+    firstLaunchGuide.hidden = true;
+    await persistSettings({
+      ...currentSettings,
+      extension_guide_dismissed: true,
+    });
+  });
 
   function setView(showSettings: boolean) {
     showingSettings = showSettings;

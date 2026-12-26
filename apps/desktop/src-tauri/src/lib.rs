@@ -16,8 +16,11 @@ use vid_save_core::{
     can_pause, can_remove, can_resume, delete_file_inside_allowed_dirs, delete_job,
     detect_terminal_transitions, downloads_dir, heartbeat_path, kill_process_tree, load_job,
     load_settings, now_millis, recover_stale_jobs, remove_heartbeat_at, resolve_host_exe_path,
-    save_job, save_settings, seed_status_tracker, validate_download_dir, write_heartbeat,
+    save_job, save_settings, seed_status_tracker, settings_path, validate_download_dir,
+    write_app_path, write_heartbeat,
 };
+
+const PINNED_EXTENSION_ID: &str = "nclphdaahecnbcgggmloenilacidajbg";
 
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static STOP_MONITOR: AtomicBool = AtomicBool::new(false);
@@ -31,6 +34,73 @@ struct AppInfo {
     version: String,
     default_download_dir: String,
     third_party_summary: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ExtensionSetupInfo {
+    extension_id: String,
+    extension_dir: String,
+    show_first_launch: bool,
+}
+
+fn strip_verbatim_prefix(path: PathBuf) -> String {
+    let raw = path.to_string_lossy().into_owned();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
+
+fn resolve_extension_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let bundled = res_dir.join("extension");
+        if bundled.join("manifest.json").is_file() {
+            return Ok(bundled);
+        }
+    }
+    if let Ok(exe_path) = std::env::current_exe()
+        && let Some(dir) = exe_path.parent()
+    {
+        let side = dir.join("extension");
+        if side.join("manifest.json").is_file() {
+            return Ok(side);
+        }
+    }
+    let dev_ext = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("extension");
+    if dev_ext.join("manifest.json").is_file() {
+        return Ok(fs::canonicalize(&dev_ext).unwrap_or(dev_ext));
+    }
+    Err("Bundled extension folder could not be found.".to_string())
+}
+
+#[tauri::command]
+fn get_extension_setup_info(app: AppHandle) -> Result<ExtensionSetupInfo, String> {
+    let dir = resolve_extension_dir(&app)?;
+    let settings_exists = settings_path().map(|p| p.exists()).unwrap_or(false);
+    let settings = load_settings();
+    let jobs = recover_stale_jobs().unwrap_or_default();
+    let show_first_launch =
+        !settings_exists && jobs.is_empty() && !settings.extension_guide_dismissed;
+
+    Ok(ExtensionSetupInfo {
+        extension_id: PINNED_EXTENSION_ID.to_string(),
+        extension_dir: strip_verbatim_prefix(dir),
+        show_first_launch,
+    })
+}
+
+/// Opens ONLY the fixed bundled extension directory in Windows Explorer.
+/// Never accepts an arbitrary path from the frontend.
+#[tauri::command]
+fn open_extension_folder(app: AppHandle) -> Result<(), String> {
+    let dir = resolve_extension_dir(&app)?;
+    let clean = strip_verbatim_prefix(dir);
+    Command::new("explorer.exe")
+        .arg(&clean)
+        .spawn()
+        .map_err(|e| format!("Failed to open extension folder ({clean}): {e}"))?;
+    Ok(())
 }
 
 fn show_and_focus_main_window(app: &AppHandle) {
@@ -375,6 +445,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            // Record exact exe path so the native host can relaunch this app on downloads.
+            if let Ok(exe_path) = std::env::current_exe() {
+                let _ = write_app_path(&exe_path);
+            }
             build_tray(app.handle())?;
             spawn_background_monitor(app.handle().clone());
             Ok(())
@@ -393,6 +467,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             metadata::get_video_info,
             get_app_info,
+            get_extension_setup_info,
+            open_extension_folder,
             get_settings,
             update_settings,
             get_notification_permission,

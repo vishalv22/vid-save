@@ -1,6 +1,6 @@
 [package]
 name = "vid-save"
-version = "0.1.0"
+version = "1.0.0"
 description = "vid-save Windows video downloader"
 authors = ["you"]
 edition = "2024"

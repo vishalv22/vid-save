@@ -41,6 +41,28 @@
 
       <!-- Downloads view -->
       <section id="downloads-view" class="view">
+        <!-- First-launch extension setup guide -->
+        <aside id="first-launch-guide" class="guide-card" aria-label="Browser extension setup" hidden>
+          <div class="guide-header">
+            <h2 class="guide-title">Set up the vid-save browser extension</h2>
+            <button id="dismiss-guide-btn" type="button" class="btn-secondary">Dismiss</button>
+          </div>
+          <p class="settings-hint">
+            Browsers do not allow installers to silently add extensions. Load the bundled extension folder once in Chrome, Edge, or Brave:
+          </p>
+          <ol class="guide-steps">
+            <li>Open <code>chrome://extensions</code>, <code>edge://extensions</code>, or <code>brave://extensions</code>.</li>
+            <li>Turn on <strong>Developer mode</strong>.</li>
+            <li>Click <strong>Load unpacked</strong> and select the bundled extension folder below.</li>
+            <li>Verify the extension ID matches <code id="guide-ext-id">nclphdaahecnbcgggmloenilacidajbg</code>.</li>
+          </ol>
+          <div class="folder-controls">
+            <input id="guide-ext-dir" type="text" class="text-input mono" readonly />
+            <button id="guide-open-ext-btn" type="button" class="btn-primary-sm">Open extension folder</button>
+            <button id="guide-copy-ext-btn" type="button" class="btn-secondary">Copy path</button>
+          </div>
+        </aside>
+
         <section id="empty-state" class="empty-state" hidden>
           <p class="empty-title">No downloads yet</p>
           <p class="empty-text">
@@ -88,6 +110,26 @@
             </p>
           </div>
           <input id="tray-toggle" type="checkbox" class="toggle-checkbox" />
+        </div>
+
+        <div class="settings-section-divider">
+          <div class="settings-label-group">
+            <span class="settings-label">Browser extension</span>
+            <p class="settings-hint">
+              Installed manually because Chromium browsers do not allow silent extension installs.
+            </p>
+          </div>
+          <ol class="guide-steps">
+            <li>Open <code>chrome://extensions</code>, <code>edge://extensions</code>, or <code>brave://extensions</code>.</li>
+            <li>Enable <strong>Developer mode</strong>.</li>
+            <li>Click <strong>Load unpacked</strong> and select the folder below.</li>
+            <li>Confirm the extension ID is <code id="settings-ext-id">nclphdaahecnbcgggmloenilacidajbg</code>.</li>
+          </ol>
+          <div class="folder-controls">
+            <input id="settings-ext-dir" type="text" class="text-input mono" readonly />
+            <button id="settings-open-ext-btn" type="button" class="btn-secondary">Open extension folder</button>
+            <button id="settings-copy-ext-btn" type="button" class="btn-secondary">Copy path</button>
+          </div>
         </div>
 
         <div class="settings-footer">

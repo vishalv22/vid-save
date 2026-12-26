@@ -16,8 +16,9 @@ pub use jobs::{
     update_stall_state, validate_download_request, write_heartbeat, write_heartbeat_to,
 };
 pub use settings::{
-    Settings, allowed_download_dirs, load_settings, load_settings_from, remove_heartbeat_at,
-    save_settings, save_settings_to, settings_path, validate_download_dir,
+    Settings, allowed_download_dirs, app_path_file, load_settings, load_settings_from,
+    read_validated_app_path, remove_heartbeat_at, save_settings, save_settings_to,
+    settings_path, validate_download_dir, write_app_path, write_app_path_to,
 };
 
 use serde::{Deserialize, Serialize};

@@ -1,6 +1,6 @@
 [package]
 name = "vid-save-host"
-version = "0.1.0"
+version = "1.0.0"
 description = "Chrome Native Messaging host for vid-save"
 edition = "2024"
 

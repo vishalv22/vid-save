@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "vid-save",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Send videos from supported social platforms to the vid-save Windows desktop app.",
   "permissions": [
     "activeTab",

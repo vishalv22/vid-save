@@ -196,6 +196,14 @@ fn spawn_detached_worker(job_id: &str) -> Result<(), String> {
 }
 
 fn find_desktop_app_exe() -> Option<PathBuf> {
+    // 1. Prefer the exact exe path recorded by the desktop app on startup.
+    if let Ok(path_file) = vid_save_core::app_path_file()
+        && let Some(recorded) = vid_save_core::read_validated_app_path(&path_file)
+    {
+        return Some(recorded);
+    }
+
+    // 2. Fall back to installed/dev locations.
     let mut candidates = Vec::new();
 
     if let Ok(host_exe) = std::env::current_exe()

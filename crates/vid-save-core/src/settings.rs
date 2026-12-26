@@ -28,6 +28,8 @@ pub struct Settings {
     pub notifications_enabled: bool,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub extension_guide_dismissed: bool,
 }
 
 impl Settings {
@@ -36,6 +38,7 @@ impl Settings {
             download_dir: download_dir.into(),
             notifications_enabled: true,
             minimize_to_tray: true,
+            extension_guide_dismissed: false,
         }
     }
 }
@@ -184,6 +187,7 @@ pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<Settings, St
         download_dir: clean_dir,
         notifications_enabled: settings.notifications_enabled,
         minimize_to_tray: settings.minimize_to_tray,
+        extension_guide_dismissed: settings.extension_guide_dismissed,
     };
 
     if let Some(parent) = path.parent() {
@@ -240,6 +244,50 @@ pub fn allowed_download_dirs() -> Vec<PathBuf> {
 /// Removes the heartbeat file on true app exit so the native host knows the app stopped.
 pub fn remove_heartbeat_at(path: &Path) {
     let _ = fs::remove_file(path);
+}
+
+/// Returns `%LOCALAPPDATA%\vid-save\app-path.txt`.
+pub fn app_path_file() -> Result<PathBuf, String> {
+    Ok(app_data_dir()?.join("app-path.txt"))
+}
+
+/// Atomically writes the desktop app's executable path to `path_file`.
+pub fn write_app_path_to(path_file: &Path, exe_path: &Path) -> Result<(), String> {
+    if let Some(parent) = path_file.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create app data dir ({}): {e}", parent.display()))?;
+    }
+    let tmp = path_file.with_extension(format!("txt.{}.tmp", std::process::id()));
+    let text = exe_path.to_string_lossy();
+    fs::write(&tmp, text.as_bytes())
+        .map_err(|e| format!("Failed to write temp app-path file: {e}"))?;
+    fs::rename(&tmp, path_file).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to update app-path.txt: {e}")
+    })
+}
+
+pub fn write_app_path(exe_path: &Path) -> Result<(), String> {
+    write_app_path_to(&app_path_file()?, exe_path)
+}
+
+/// Reads `path_file` and returns the path ONLY if it exists as a file and ends with `vid-save.exe`.
+pub fn read_validated_app_path(path_file: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(path_file).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = PathBuf::from(trimmed);
+    let file_name = candidate.file_name()?.to_str()?;
+    if !file_name.eq_ignore_ascii_case("vid-save.exe") {
+        return None;
+    }
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -301,6 +349,7 @@ mod tests {
                 download_dir: custom_dir.to_string_lossy().into_owned(),
                 notifications_enabled: false,
                 minimize_to_tray: false,
+                extension_guide_dismissed: true,
             },
         )
         .expect("save should succeed");
@@ -348,6 +397,32 @@ mod tests {
         let file = dir.join("not-a-dir.txt");
         fs::write(&file, b"hi").unwrap();
         assert!(validate_download_dir(&file.to_string_lossy()).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_validated_app_path_checks_exists_and_filename() {
+        let dir = temp_dir("apppath");
+        let path_file = dir.join("app-path.txt");
+
+        // Missing file
+        assert_eq!(read_validated_app_path(&path_file), None);
+
+        // Wrong executable name (even if it exists)
+        let wrong_exe = dir.join("other.exe");
+        fs::write(&wrong_exe, b"x").unwrap();
+        write_app_path_to(&path_file, &wrong_exe).unwrap();
+        assert_eq!(read_validated_app_path(&path_file), None);
+
+        // Right name, does not exist
+        let missing_exe = dir.join("vid-save.exe");
+        write_app_path_to(&path_file, &missing_exe).unwrap();
+        assert_eq!(read_validated_app_path(&path_file), None);
+
+        // Right name and exists
+        fs::write(&missing_exe, b"x").unwrap();
+        assert_eq!(read_validated_app_path(&path_file), Some(missing_exe));
 
         let _ = fs::remove_dir_all(&dir);
     }

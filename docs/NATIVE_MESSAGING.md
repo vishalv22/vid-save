@@ -13,7 +13,8 @@ This document describes how the **vid-save** Chromium extension talks to the loc
 | Dev install directory | `%LOCALAPPDATA%\vid-save\native-host\` |
 | Jobs store directory | `%LOCALAPPDATA%\vid-save\jobs\<id>.json` |
 | App heartbeat file | `%LOCALAPPDATA%\vid-save\app.heartbeat` |
-| Output downloads folder | `%USERPROFILE%\Downloads\vid-save\` (fixed; extension cannot pick paths) |
+| Desktop app path file | `%LOCALAPPDATA%\vid-save\app-path.txt` |
+| Output downloads folder | `%USERPROFILE%\Downloads\vid-save\` (default; configurable in Settings) |
 | Private key (gitignored!) | `secrets/extension-key.pem` — **back this up securely** |
 
 ## Wire Protocol
@@ -53,7 +54,7 @@ Standard Chrome Native Messaging over `stdin` / `stdout`:
 
 ### Response Schema (host → extension)
 
-- `ping`: `{ "id": "req-1", "ok": true, "result": { "host": "com.vidsave.host", "version": "0.1.0" } }`
+- `ping`: `{ "id": "req-1", "ok": true, "result": { "host": "com.vidsave.host", "version": "1.0.0" } }`
 - `get_video_info`: `{ "id": "req-2", "ok": true, "result": <VideoInfo from METADATA_CONTRACT.md> }`
 - `download`: `{ "id": "req-3", "ok": true, "result": { "job_id": "...", "status": "queued" } }`
 - Error: `{ "id": "...", "ok": false, "error": "Human-readable error message" }`
@@ -80,11 +81,15 @@ Both `vid-save-host` and the desktop app share `crates/vid-save-core`, resolving
 
 ## Registry Keys (`HKCU`)
 
-`scripts/install-native-host.ps1` registers all three per-user keys pointing to `%LOCALAPPDATA%\vid-save\native-host\com.vidsave.host.json`:
+Both the NSIS installer (`apps/desktop/src-tauri/nsis/hooks.nsh`) and `scripts/install-native-host.ps1` register all three per-user keys pointing to `%LOCALAPPDATA%\vid-save\native-host\com.vidsave.host.json`:
 
 - `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.vidsave.host`
 - `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.vidsave.host`
 - `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.vidsave.host`
+
+**App relaunch discovery:** On startup the desktop app writes its executable path to `%LOCALAPPDATA%\vid-save\app-path.txt`. When a download arrives and `app.heartbeat` is missing or stale, `vid-save-host.exe` reads that file (validating it exists and ends with `vid-save.exe`), falling back to side-by-side / dev `target\` paths if absent.
+
+**Uninstall:** Uninstalling via Windows removes those three `HKCU` keys, `%LOCALAPPDATA%\vid-save\native-host\`, `app-path.txt`, and `app.heartbeat`, while preserving `%LOCALAPPDATA%\vid-save\jobs`, `settings.json`, and all user downloads.
 
 **Why all three:** Writing under `HKCU` requires no administrator privileges, is harmless if a browser is not currently installed, and works automatically if the user installs Chrome, Edge, or Brave later without re-running the installer.
 
