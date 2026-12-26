@@ -120,3 +120,10 @@ export function fetchVideoInfo(url) {
 export function sendDownloadJob(job) {
   return sendNativeMessage({ type: "download", ...job }, DOWNLOAD_TIMEOUT_MS);
 }
+
+/**
+ * Launches (or focuses via single-instance) the vid-save desktop app.
+ */
+export function openDesktopApp() {
+  return sendNativeMessage({ type: "open_app" }, 10_000);
+}

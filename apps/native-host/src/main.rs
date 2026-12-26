@@ -228,13 +228,11 @@ fn find_desktop_app_exe() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-fn maybe_launch_desktop_app() {
-    if is_heartbeat_fresh(HEARTBEAT_MAX_AGE) {
-        return;
-    }
+fn launch_desktop_app() -> Result<(), String> {
     let Some(app_exe) = find_desktop_app_exe() else {
-        eprintln!("[vid-save-host] desktop app executable not found; skipping launch");
-        return;
+        return Err(
+            "vid-save app is not installed yet. Run the installer, then try again.".to_string(),
+        );
     };
 
     clear_std_handle_inheritance();
@@ -252,11 +250,17 @@ fn maybe_launch_desktop_app() {
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
 
-    if let Err(e) = cmd.spawn() {
-        eprintln!(
-            "[vid-save-host] best-effort desktop app launch failed ({}): {e}",
-            app_exe.display()
-        );
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch vid-save ({}): {e}", app_exe.display()))?;
+    Ok(())
+}
+
+fn maybe_launch_desktop_app() {
+    if is_heartbeat_fresh(HEARTBEAT_MAX_AGE) {
+        return;
+    }
+    if let Err(err) = launch_desktop_app() {
+        eprintln!("[vid-save-host] best-effort desktop app launch skipped: {err}");
     }
 }
 
@@ -308,6 +312,18 @@ fn handle_raw_request<F>(raw: &[u8], fetcher: F) -> OutgoingMessage
 where
     F: FnOnce(&str) -> Result<vid_save_core::VideoInfo, String>,
 {
+    handle_raw_request_with_launcher(raw, fetcher, launch_desktop_app)
+}
+
+fn handle_raw_request_with_launcher<F, L>(
+    raw: &[u8],
+    fetcher: F,
+    launcher: L,
+) -> OutgoingMessage
+where
+    F: FnOnce(&str) -> Result<vid_save_core::VideoInfo, String>,
+    L: FnOnce() -> Result<(), String>,
+{
     let req: IncomingMessage = match serde_json::from_slice(raw) {
         Ok(parsed) => parsed,
         Err(e) => {
@@ -346,6 +362,10 @@ where
             }
         }
         "download" => handle_download_message(req.id, req.url, req.extra),
+        "open_app" => match launcher() {
+            Ok(()) => OutgoingMessage::success(req.id, json!({ "launched": true })),
+            Err(err) => OutgoingMessage::error(req.id, err),
+        },
         other => OutgoingMessage::error(req.id, format!("Unknown message type: {other}")),
     }
 }
@@ -825,5 +845,27 @@ mod tests {
     #[test]
     fn clear_std_handle_inheritance_does_not_panic() {
         clear_std_handle_inheritance();
+    }
+
+    #[test]
+    fn open_app_calls_launcher_and_returns_result() {
+        let raw = br#"{"id":"o1","type":"open_app"}"#;
+        let ok = handle_raw_request_with_launcher(
+            raw,
+            |_| unreachable!("fetcher must not run for open_app"),
+            || Ok(()),
+        );
+        assert_eq!(ok.id, "o1");
+        assert!(ok.ok);
+        assert_eq!(ok.result.unwrap()["launched"], true);
+
+        let err = handle_raw_request_with_launcher(
+            raw,
+            |_| unreachable!(),
+            || Err("app missing".to_string()),
+        );
+        assert_eq!(err.id, "o1");
+        assert!(!err.ok);
+        assert_eq!(err.error.as_deref(), Some("app missing"));
     }
 }

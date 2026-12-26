@@ -2,7 +2,7 @@
 
 A Windows video downloader for common social platforms (YouTube, Instagram, Facebook) combining a lightweight Chromium extension with a native Windows desktop download manager.
 
-> **Version:** `1.0.0` (Milestone 6B — final milestone: auto-updater, `yt-dlp` update button, and release checklist). See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/RELEASE.md](docs/RELEASE.md).
+> **Version:** `1.0.0` (Milestone 7A — extension popup fixes & exteasy-style header). See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Tech Stack
 
@@ -27,6 +27,7 @@ A Windows video downloader for common social platforms (YouTube, Instagram, Face
 - **App updates:** **Settings → About & updates** checks `https://github.com/vishalv22/vid-save/releases/latest/download/latest.json` (requires a published GitHub release). Auto-check on startup is enabled by default and shows a subtle dot on the Settings gear when an update is available.
 - **Updating `yt-dlp`:** **Settings → yt-dlp download engine → Update yt-dlp** runs `-U` on the writable `%LOCALAPPDATA%\vid-save\native-host\yt-dlp.exe` copy only (disabled while downloads are active). Never modifies the app install directory.
 - **Extension updates:** Reload the unpacked extension from `chrome://extensions` after an app upgrade that changes `extension/`.
+- **Extension popup header:** Includes Instagram and GitHub links plus a gear button that opens (or focuses) the desktop app via the `open_app` native message. Non-video pages and homepages show a clean friendly state without calling `yt-dlp`, and raw `yt-dlp` errors are logged to console only.
 
 ### What Uninstall Removes & Keeps
 

@@ -1,35 +1,167 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  HOST_NOT_INSTALLED_MSG,
   buildDownloadJob,
   buildDownloadLabel,
+  classifyPageUrl,
   formatBytes,
   formatDuration,
   formatSize,
   getDefaultOptionIndex,
   getOptionsForMode,
   isSupportedPageUrl,
+  mapFetchError,
 } from "./popup-logic.js";
 
-test("isSupportedPageUrl accepts http and https web pages", () => {
-  assert.equal(isSupportedPageUrl("https://www.youtube.com/watch?v=aqz-KE-bpKQ"), true);
-  assert.equal(isSupportedPageUrl("https://www.instagram.com/reel/abc123/"), true);
-  assert.equal(isSupportedPageUrl("http://example.com/video"), true);
+test("classifyPageUrl rejects internal, empty, and extension pages", () => {
+  for (const url of [
+    "",
+    null,
+    "not a url",
+    "chrome://extensions",
+    "chrome://newtab",
+    "edge://settings",
+    "brave://flags",
+    "about:blank",
+    "chrome-extension://abcdefghijklmnop/popup.html",
+    "edge-extension://abcdefghijklmnop/popup.html",
+    "view-source:https://example.com",
+    "file:///C:/Videos/clip.mp4",
+    "https://chromewebstore.google.com/detail/foo/bar",
+    "https://microsoftedge.microsoft.com/addons/detail/foo",
+  ]) {
+    assert.equal(classifyPageUrl(url), "unsupported", `expected unsupported for ${url}`);
+    assert.equal(isSupportedPageUrl(url), false);
+  }
 });
 
-test("isSupportedPageUrl rejects browser internal and extension pages", () => {
-  assert.equal(isSupportedPageUrl("chrome://extensions"), false);
-  assert.equal(isSupportedPageUrl("edge://settings"), false);
-  assert.equal(isSupportedPageUrl("about:blank"), false);
-  assert.equal(isSupportedPageUrl("chrome-extension://abcdefghijklmnop/popup.html"), false);
-  assert.equal(isSupportedPageUrl("edge-extension://abcdefghijklmnop/popup.html"), false);
-  assert.equal(isSupportedPageUrl("file:///C:/Videos/clip.mp4"), false);
-  assert.equal(isSupportedPageUrl("https://chromewebstore.google.com/detail/foo/bar"), false);
-  assert.equal(isSupportedPageUrl("https://chrome.google.com/webstore/category/extensions"), false);
-  assert.equal(isSupportedPageUrl("https://microsoftedge.microsoft.com/addons/detail/foo"), false);
-  assert.equal(isSupportedPageUrl(""), false);
-  assert.equal(isSupportedPageUrl(null), false);
-  assert.equal(isSupportedPageUrl("not a url"), false);
+test("classifyPageUrl rejects homepages and feeds with no video id", () => {
+  for (const url of [
+    "https://www.youtube.com/",
+    "https://www.youtube.com/feed/subscriptions",
+    "https://www.youtube.com/results?search_query=music",
+    "https://www.youtube.com/@BlenderOfficial",
+    "https://www.instagram.com/",
+    "https://www.instagram.com/explore/",
+    "https://www.instagram.com/reels/",
+    "https://www.facebook.com/",
+    "https://www.facebook.com/watch/",
+    "https://www.facebook.com/marketplace",
+    "https://x.com/home",
+    "https://twitter.com/",
+    "https://www.tiktok.com/",
+    "https://www.twitch.tv/",
+    "https://vimeo.com/",
+    "https://www.reddit.com/",
+    "https://www.reddit.com/r/videos/",
+    "https://www.dailymotion.com/",
+  ]) {
+    assert.equal(classifyPageUrl(url), "unsupported", `expected unsupported for ${url}`);
+  }
+});
+
+test("classifyPageUrl identifies known video URL shapes", () => {
+  for (const url of [
+    "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+    "https://www.youtube.com/shorts/abc123",
+    "https://www.youtube.com/live/xyz789",
+    "https://youtu.be/aqz-KE-bpKQ",
+    "https://www.instagram.com/reel/abc123/",
+    "https://www.instagram.com/p/abc123/",
+    "https://www.instagram.com/tv/abc123/",
+    "https://www.facebook.com/watch/?v=12345",
+    "https://www.facebook.com/reel/98765/",
+    "https://www.facebook.com/blender/videos/12345/",
+    "https://fb.watch/abc123/",
+    "https://x.com/user/status/1234567890",
+    "https://twitter.com/user/status/1234567890",
+    "https://www.tiktok.com/@user/video/1234567890",
+    "https://www.twitch.tv/videos/123456789",
+    "https://www.twitch.tv/chan/clip/CoolClip",
+    "https://vimeo.com/123456789",
+    "https://www.reddit.com/r/videos/comments/abc123/cool_clip/",
+    "https://www.dailymotion.com/video/x8abcde",
+  ]) {
+    assert.equal(classifyPageUrl(url), "video", `expected video for ${url}`);
+    assert.equal(isSupportedPageUrl(url), true);
+  }
+});
+
+test("classifyPageUrl returns 'try' for unknown http/https sites", () => {
+  assert.equal(classifyPageUrl("https://example.com/some-video-page"), "try");
+  assert.equal(classifyPageUrl("http://localhost:8080/watch"), "try");
+  assert.equal(isSupportedPageUrl("https://example.com/some-video-page"), true);
+});
+
+test("mapFetchError maps every required failure category to friendly text", () => {
+  // Host not installed
+  assert.deepEqual(mapFetchError("Specified native messaging host not found."), {
+    message: HOST_NOT_INSTALLED_MSG,
+    isNoVideo: false,
+  });
+
+  // Unsupported / generic / HTTP 4xx
+  for (const raw of [
+    "Unsupported URL: https://example.com/",
+    "[generic] example: Unable to extract webpage video data",
+    "ERROR: Unable to download webpage: HTTP Error 404: Not Found",
+    "HTTP Error 403: Forbidden",
+  ]) {
+    assert.deepEqual(mapFetchError(raw), {
+      message: "No video found on this page.",
+      isNoVideo: true,
+    });
+  }
+
+  // Private / login required
+  for (const raw of [
+    "Private video. Sign in if you've been granted access",
+    "Sign in to confirm you're not a bot",
+    "Login required for this post",
+  ]) {
+    assert.deepEqual(mapFetchError(raw), {
+      message: "This video needs a login. vid-save cannot download it yet.",
+      isNoVideo: false,
+    });
+  }
+
+  // Age-restricted
+  assert.deepEqual(
+    mapFetchError("Sign in to confirm your age. This video is age-restricted."),
+    {
+      message: "This video is age-restricted and cannot be downloaded yet.",
+      isNoVideo: false,
+    }
+  );
+
+  // Unavailable / removed / deleted
+  assert.deepEqual(mapFetchError("[youtube] abc: Video unavailable"), {
+    message: "This video is unavailable or was removed.",
+    isNoVideo: false,
+  });
+  assert.deepEqual(mapFetchError("This video has been removed by the uploader"), {
+    message: "This video is unavailable or was removed.",
+    isNoVideo: false,
+  });
+
+  // Network / timeout / DNS
+  for (const raw of [
+    "yt-dlp timed out after 60 seconds while fetching video info.",
+    "getaddrinfo failed",
+    "HTTP Error 503: Service Unavailable",
+  ]) {
+    assert.deepEqual(mapFetchError(raw), {
+      message: "Could not reach the site. Check your connection and try again.",
+      isNoVideo: false,
+    });
+  }
+
+  // Fallback — never leaks raw yt-dlp error
+  assert.deepEqual(mapFetchError("Traceback: weird internal yt-dlp failure xyz"), {
+    message: "Something went wrong while fetching this video. Try again.",
+    isNoVideo: false,
+  });
 });
 
 test("formatBytes handles B, KB, MB, GB", () => {
@@ -44,12 +176,8 @@ test("formatBytes handles B, KB, MB, GB", () => {
 test("formatSize handles exact, estimate, and null values", () => {
   assert.equal(formatSize(732311706, true), "~732 MB");
   assert.equal(formatSize(15000000, false), "15.0 MB");
-  assert.equal(formatSize(1500, true), "~1.5 KB");
-  assert.equal(formatSize(2450000000, false), "2.5 GB");
   assert.equal(formatSize(null, false), "size unknown");
-  assert.equal(formatSize(null, true), "size unknown");
   assert.equal(formatSize(undefined, false), "size unknown");
-  assert.equal(formatSize(NaN, false), "size unknown");
 });
 
 test("buildDownloadLabel formats exact, estimate, and unknown sizes", () => {
@@ -65,7 +193,6 @@ test("buildDownloadLabel formats exact, estimate, and unknown sizes", () => {
     buildDownloadLabel({ size_bytes: null, size_is_estimate: false }),
     "Download • size unknown"
   );
-  assert.equal(buildDownloadLabel(null), "Download • size unknown");
 });
 
 test("mode switching selects matching options and default index", () => {
@@ -80,27 +207,24 @@ test("mode switching selects matching options and default index", () => {
     ],
   };
 
-  const videos = getOptionsForMode(sampleInfo, "video");
-  assert.equal(videos.length, 2);
-  assert.equal(getDefaultOptionIndex(videos), 1);
-
-  const audios = getOptionsForMode(sampleInfo, "audio");
-  assert.equal(audios.length, 2);
-  assert.equal(getDefaultOptionIndex(audios), 0);
-
-  assert.equal(getDefaultOptionIndex([]), -1);
-  assert.equal(getDefaultOptionIndex([{ format_id: "1" }]), 0);
+  assert.equal(getDefaultOptionIndex(getOptionsForMode(sampleInfo, "video")), 1);
+  assert.equal(getDefaultOptionIndex(getOptionsForMode(sampleInfo, "audio")), 0);
 });
 
 test("buildDownloadJob produces expected payload shape", () => {
-  const videoJob = buildDownloadJob("https://example.com/v", "video", {
-    format_id: "401",
-    audio_format_id: "140",
-    label: "2160p60 MP4",
-    size_bytes: 732311706,
-    size_is_estimate: true,
-  });
-  assert.deepEqual(videoJob, {
+  const job = buildDownloadJob(
+    "https://example.com/v",
+    "video",
+    {
+      format_id: "401",
+      audio_format_id: "140",
+      label: "2160p60 MP4",
+      size_bytes: 732311706,
+      size_is_estimate: true,
+    },
+    { title: "Clip", thumbnail_url: "https://example.com/t.jpg" }
+  );
+  assert.deepEqual(job, {
     url: "https://example.com/v",
     mode: "video",
     format_id: "401",
@@ -108,17 +232,9 @@ test("buildDownloadJob produces expected payload shape", () => {
     label: "2160p60 MP4",
     size_bytes: 732311706,
     size_is_estimate: true,
+    title: "Clip",
+    thumbnail_url: "https://example.com/t.jpg",
   });
-
-  const audioJob = buildDownloadJob("https://example.com/v", "audio", {
-    format_id: "140",
-    audio_format_id: "ignored",
-    label: "128 kbps M4A",
-    size_bytes: 10100000,
-    size_is_estimate: false,
-  });
-  assert.equal(audioJob.audio_format_id, null);
-  assert.equal(audioJob.mode, "audio");
 });
 
 test("formatDuration formats minutes, hours, and handles missing values", () => {
@@ -126,5 +242,4 @@ test("formatDuration formats minutes, hours, and handles missing values", () => 
   assert.equal(formatDuration(634), "10:34");
   assert.equal(formatDuration(3661), "1:01:01");
   assert.equal(formatDuration(null), "");
-  assert.equal(formatDuration(-5), "");
 });

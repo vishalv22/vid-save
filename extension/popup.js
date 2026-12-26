@@ -1,17 +1,23 @@
-import { fetchVideoInfo, sendDownloadJob } from "./data-provider.js";
+import {
+  fetchVideoInfo,
+  openDesktopApp,
+  sendDownloadJob,
+} from "./data-provider.js";
 import {
   buildDownloadJob,
   buildDownloadLabel,
+  classifyPageUrl,
   formatDuration,
   getDefaultOptionIndex,
   getOptionsForMode,
-  isSupportedPageUrl,
+  mapFetchError,
 } from "./popup-logic.js";
 
 const SENT_RESET_DELAY_MS = 1200;
 const ERROR_RESET_DELAY_MS = 2500;
 
 const els = {
+  openAppBtn: document.getElementById("open-app-btn"),
   stateLoading: document.getElementById("state-loading"),
   stateUnsupported: document.getElementById("state-unsupported"),
   stateError: document.getElementById("state-error"),
@@ -125,7 +131,6 @@ function renderReady(info) {
     els.videoUploader.hidden = true;
   }
 
-  // Video is always selected by default when metadata loads.
   els.formatSelect.value = "video";
   populateQualityDropdown();
   els.sendFeedback.hidden = true;
@@ -149,8 +154,14 @@ async function loadMetadata(url) {
     const info = await fetchVideoInfo(url);
     renderReady(info);
   } catch (err) {
-    els.errorText.textContent =
-      err instanceof Error ? err.message : "Could not fetch video info.";
+    // Log raw native-host / yt-dlp error to console only; show friendly text in popup.
+    console.error("[vid-save] fetchVideoInfo failed:", err);
+    const mapped = mapFetchError(err);
+    if (mapped.isNoVideo) {
+      showState("unsupported");
+      return;
+    }
+    els.errorText.textContent = mapped.message;
     showState("error");
   }
 }
@@ -163,17 +174,28 @@ async function getActiveTabUrl() {
 async function init() {
   try {
     const url = await getActiveTabUrl();
-    if (!isSupportedPageUrl(url)) {
+    if (classifyPageUrl(url) === "unsupported") {
       showState("unsupported");
       return;
     }
     await loadMetadata(url);
   } catch (err) {
-    els.errorText.textContent =
-      err instanceof Error ? err.message : "Unable to read the active tab URL.";
+    console.error("[vid-save] init failed:", err);
+    els.errorText.textContent = mapFetchError(err).message;
     showState("error");
   }
 }
+
+els.openAppBtn.addEventListener("click", async () => {
+  try {
+    await openDesktopApp();
+    window.close();
+  } catch (err) {
+    console.error("[vid-save] openDesktopApp failed:", err);
+    els.errorText.textContent = mapFetchError(err).message;
+    showState("error");
+  }
+});
 
 els.formatSelect.addEventListener("change", () => {
   populateQualityDropdown();
@@ -184,7 +206,7 @@ els.qualitySelect.addEventListener("change", () => {
 });
 
 els.retryBtn.addEventListener("click", () => {
-  if (currentUrl && isSupportedPageUrl(currentUrl)) {
+  if (currentUrl && classifyPageUrl(currentUrl) !== "unsupported") {
     loadMetadata(currentUrl);
   } else {
     init();
@@ -218,14 +240,13 @@ els.downloadBtn.addEventListener("click", async () => {
     els.sendFeedback.hidden = false;
     delayMs = SENT_RESET_DELAY_MS;
   } catch (err) {
-    els.sendFeedback.textContent =
-      err instanceof Error ? err.message : "Failed to send download job.";
+    console.error("[vid-save] sendDownloadJob failed:", err);
+    els.sendFeedback.textContent = mapFetchError(err).message;
     els.sendFeedback.hidden = false;
   }
 
   await new Promise((resolve) => setTimeout(resolve, delayMs));
 
-  // Return popup to normal ready state with the same selections kept.
   els.downloadBtn.classList.remove("is-sent");
   els.sendFeedback.classList.remove("is-success");
   els.sendFeedback.hidden = true;

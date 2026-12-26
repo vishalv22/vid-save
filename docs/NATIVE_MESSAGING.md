@@ -34,6 +34,10 @@ Standard Chrome Native Messaging over `stdin` / `stdout`:
 ```
 
 ```json
+{ "id": "req-open", "type": "open_app" }
+```
+
+```json
 { "id": "req-2", "type": "get_video_info", "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ" }
 ```
 
@@ -55,6 +59,7 @@ Standard Chrome Native Messaging over `stdin` / `stdout`:
 ### Response Schema (host → extension)
 
 - `ping`: `{ "id": "req-1", "ok": true, "result": { "host": "com.vidsave.host", "version": "1.0.0" } }`
+- `open_app`: `{ "id": "req-open", "ok": true, "result": { "launched": true } }` (launches the desktop app using `app-path.txt` / fallback paths; single-instance focuses it if already running)
 - `get_video_info`: `{ "id": "req-2", "ok": true, "result": <VideoInfo from METADATA_CONTRACT.md> }`
 - `download`: `{ "id": "req-3", "ok": true, "result": { "job_id": "...", "status": "queued" } }`
 - Error: `{ "id": "...", "ok": false, "error": "Human-readable error message" }`
