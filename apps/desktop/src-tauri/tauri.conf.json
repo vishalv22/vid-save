@@ -65,7 +65,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlERjI4RUIxNEM5NjRDMkMKUldRc1RKWk1zWTd5blVnaElXSXJBZ0JKeUdUZStjT3BrM29OaHVkZ1BoYkRSM1pUSFZtbzVoMjEK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIzMjZCNTQ1MDIzNjM4ODUKUldTRk9EWUNSYlVtSXlacHZ0amFpZGJIcHl3V21SRXBoL0JuKzhhWjhmWUYzUTRMWk02ckpjWVQK",
       "endpoints": [
         "https://github.com/vishalv22/vid-save/releases/latest/download/latest.json"
       ],
